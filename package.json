@@ -8,7 +8,7 @@
   "scripts": {
     "build": "vite build",
     "dev": "wrangler dev",
-    "typecheck": "wrangler types --check && tsc -p tsconfig.worker.json && tsc -p tsconfig.client.json",
+    "typecheck": "wrangler types --check && tsc -p tsconfig.worker.json && tsc -p tsconfig.client.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
     "types": "wrangler types",
     "deploy": "wrangler deploy"
