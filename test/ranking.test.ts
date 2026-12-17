@@ -420,7 +420,7 @@ describe('top 10, rank and pendingAt', () => {
     expect(res.status).toBe(200);
     const body = (await res.json()) as { handle: string; boards: ({ board: string; rank: number | null; pendingAt: number | null; inReview: boolean; personal: unknown; public: unknown })[] };
     expect(body.handle).toBe(target.handle);
-    expect(body.boards.map((b) => b.board)).toEqual(['knight-tour-5', 'knight-tour-6', 'knight-tour-7', 'knight-tour-8', 'magic-square-3']);
+    expect(body.boards.map((b) => b.board)).toEqual(['knight-tour-5', 'knight-tour-6', 'knight-tour-7', 'knight-tour-8', 'magic-square-3', 'magic-square-4']);
     const five = body.boards[0]!;
     expect(five.rank).toBe(3);
     expect(five.personal).toMatchObject({ timeMs: 3000 });

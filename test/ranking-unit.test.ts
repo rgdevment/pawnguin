@@ -23,6 +23,8 @@ describe('boardKey', () => {
   it('maps magic square seeds to their order', () => {
     expect(boardKey('magic-square', '3')).toBe('magic-square-3');
     expect(boardKey('magic-square', '3:0=8')).toBe('magic-square-3');
+    expect(boardKey('magic-square', '4')).toBe('magic-square-4');
+    expect(boardKey('magic-square', '5')).toBeNull();
   });
   it('rejects unknown games, sizes and malformed seeds', () => {
     for (const [game, seed] of [
@@ -33,7 +35,7 @@ describe('boardKey', () => {
       ['knight-tour', ''],
       ['knight-tour', 'e4x'],
       ['knight-tour', '6:'],
-      ['magic-square', '4'],
+      ['magic-square', '5'],
       ['magic-square', 'x'],
       ['magic-square', ''],
       ['three-in-a-row', 'e4'],

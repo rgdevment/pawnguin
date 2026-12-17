@@ -1,6 +1,6 @@
 import type { AnticheatResult } from '../anticheat/contract';
 
-export const RANKED_BOARDS = ['knight-tour-5', 'knight-tour-6', 'knight-tour-7', 'knight-tour-8', 'magic-square-3'] as const;
+export const RANKED_BOARDS = ['knight-tour-5', 'knight-tour-6', 'knight-tour-7', 'knight-tour-8', 'magic-square-3', 'magic-square-4'] as const;
 export type BoardKey = (typeof RANKED_BOARDS)[number];
 
 export const RANKED_GAMES = ['knight-tour', 'magic-square'] as const;
@@ -70,4 +70,5 @@ export const BOARD_LABELS: Record<BoardKey, string> = {
   'knight-tour-7': 'Salto del caballo 7×7',
   'knight-tour-8': 'Salto del caballo 8×8',
   'magic-square-3': 'Cuadrado mágico 3×3',
+  'magic-square-4': 'Cuadrado mágico 4×4',
 };
