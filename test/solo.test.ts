@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertContractRequest } from './contract';
-import { Client, rawSocket } from './helpers';
+import { Client, rawSocket, wait } from './helpers';
 import { lastState, pick, play, quit, Rig, squareBoard, startAttempt } from './rig';
 import { squareSolution } from './solvers';
 
@@ -66,6 +66,8 @@ describe('repeated attempts', () => {
       rounds.push(s.trial!.round);
       if (i === 0) await expectReject(a, { t: 'start' }, 'game-in-progress');
       await quit(a);
+      if (i === 0) await expectReject(a, { t: 'start' }, 'too-soon');
+      await wait(3100);
     }
     expect(rounds[1]).toBeGreaterThan(rounds[0]!);
     expect(rounds[2]).toBeGreaterThan(rounds[1]!);
@@ -78,7 +80,7 @@ describe('repeated attempts', () => {
     expect(reqs[1]!.seed).not.toBe(reqs[0]!.seed);
     expect(reqs[2]!.seed).not.toBe(reqs[1]!.seed);
     expect(new Set(reqs.map((r) => r.attemptId)).size).toBe(3);
-  }, 30_000);
+  }, 40_000);
 
   it('a room keeps mode room and a second start stays already-played', async () => {
     const code = await rig.create();
@@ -105,6 +107,7 @@ describe('repeated attempts', () => {
     const [req] = await rig.requestsFor(code, 1);
     assertContractRequest(req);
     expect(req).toMatchObject({ mode: 'solo', result: { won: true } });
+    await wait(3100);
     const next = await startAttempt(a);
     expect(next.trial!.attempts).toHaveLength(1);
     expect(next.trial!.round).toBeGreaterThan(1);

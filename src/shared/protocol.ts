@@ -106,7 +106,8 @@ export type RejectReason =
   | 'no-attempt'
   | 'already-played'
   | 'fixed-cell'
-  | 'move-limit';
+  | 'move-limit'
+  | 'too-soon';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 

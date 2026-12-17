@@ -33,6 +33,7 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'already-played': 'Ya jugaste esta ronda. Espera la próxima.',
   'fixed-cell': 'Esa casilla viene dada y no se cambia.',
   'move-limit': 'Llegaste al máximo de jugadas de este intento.',
+  'too-soon': 'Espera unos segundos antes de otro intento.',
 };
 
 const TRIAL_REJECT_TEXT: Partial<Record<RejectReason, string>> = {

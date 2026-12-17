@@ -116,6 +116,7 @@ const CLOSE_ROOM_FULL = 4403;
 const MAX_PLAYERS = 64;
 const MAX_SOCKETS = 64;
 const MAX_ATTEMPT_MOVES = 400;
+const SOLO_START_GAP_MS = 3000;
 // Moves wait in the player's socket attachment and reach storage in batches; a restart loses at most this many.
 const FLUSH_EVERY = 32;
 const BURST_MESSAGES = 20;
@@ -134,6 +135,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   private alarmAt = 0;
   private rowsWritten = 0;
   private recovered = false;
+  private readonly boards = new Map<string, TrialBoard>();
 
   constructor(ctx: DurableObjectState, env: Env & AnticheatEnv) {
     super(ctx, env);
@@ -365,7 +367,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     const game = this.game();
     if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
     this.closeAbandonedAttempts(game.round);
-    this.put<GameRecord>('game', newGame(game.round + 1, gameId));
+    this.put<GameRecord>('game', nextGame(game, gameId));
     this.broadcast();
   }
 
@@ -399,11 +401,10 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     if (existing && meta.mode !== 'solo') return this.reject(ws, 'already-played');
     if (existing?.status === 'playing') return this.reject(ws, 'game-in-progress');
     if (existing) {
+      if (Date.now() - existing.started_at < SOLO_START_GAP_MS) return this.reject(ws, 'too-soon');
       // Alone, every attempt gets a board of its own.
-      let next = newGame(game.round + 1, gameId);
-      while (next.seed === game.seed) next = newGame(game.round + 1, gameId);
-      this.put<GameRecord>('game', next);
-      game = next;
+      game = nextGame(game, gameId);
+      this.put<GameRecord>('game', game);
     }
     if (!game.seed || !newTrialBoard(gameId, game.seed)) return this.reject(ws, 'bad-move');
     this.sql(
@@ -519,9 +520,11 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       attempt.player_id,
     );
     for (const ws of holders) {
-      if (ws === closing) continue;
-      const { playerId } = this.tagOf(ws) as SocketTag;
-      ws.serializeAttachment({ playerId } satisfies SocketTag);
+      try {
+        ws.serializeAttachment({ playerId: attempt.player_id } satisfies SocketTag);
+      } catch {
+        // A socket that already closed keeps nothing to flush twice.
+      }
     }
     return { ...attempt, log, rejected: attempt.rejected + rejected, status, ended_at: endedAt };
   }
@@ -713,7 +716,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     const pending = this.pendingByPlayer(game.round);
     const attempts = this.attempts(game.round).map((row): PublicAttempt => {
       const log = this.logOf(row, pending);
-      const board = replayTrial(gameId, row.seed, log.map((e) => e[0])) ?? (newTrialBoard(gameId, row.seed) as TrialBoard);
+      const board = this.replayed(gameId, row, log);
       boards.set(row.player_id, board);
       const { done, total } = trialProgress(board);
       return {
@@ -728,6 +731,17 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     });
     const size = (game.seed ? newTrialBoard(gameId, game.seed)?.size : undefined) ?? 0;
     return { game: gameId, round: game.round, size, attempts, mine: null };
+  }
+
+  // Replaying every log on every broadcast grows with the room; a board only changes when its log grows.
+  private replayed(gameId: TrialGameId, row: AttemptRow, log: LogEntry[]): TrialBoard {
+    const key = `${row.round}:${row.player_id}:${log.length}`;
+    const cached = this.boards.get(key);
+    if (cached) return cached;
+    const board = replayTrial(gameId, row.seed, log.map((e) => e[0])) ?? (newTrialBoard(gameId, row.seed) as TrialBoard);
+    for (const old of this.boards.keys()) if (old.startsWith(`${row.round}:${row.player_id}:`) || !old.startsWith(`${row.round}:`)) this.boards.delete(old);
+    this.boards.set(key, board);
+    return board;
   }
 
   private broadcast(except?: WebSocket, snapshot = this.snapshot()): void {
@@ -819,6 +833,13 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     await this.ctx.storage.setAlarm(this.alarmAt);
     this.rowsWritten += 1;
   }
+}
+
+// A new round never repeats the board just played.
+function nextGame(game: GameRecord, gameId: GameId): GameRecord {
+  let next = newGame(game.round + 1, gameId);
+  while (next.seed !== null && next.seed === game.seed) next = newGame(game.round + 1, gameId);
+  return next;
 }
 
 function newGame(round: number, gameId: GameId): GameRecord {
