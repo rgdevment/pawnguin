@@ -1,0 +1,26 @@
+@import 'tailwindcss';
+
+@theme {
+  --color-ink: #1c1d21;
+  --color-muted: #5a5f6b;
+  --color-accent: #c8352a;
+  --color-accent-soft: #f3d5cf;
+  --color-blue: #2f6fb3;
+  --color-paper: #f6f4ef;
+  --color-sand: #efece5;
+  --color-line: #e2ddd2;
+  --color-field: #c9c4b8;
+  --color-board: #e8e1d0;
+  --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: Outfit, ui-rounded, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+@layer base {
+  :focus-visible {
+    outline: 3px solid var(--color-blue);
+    outline-offset: 2px;
+  }
+  button:not(:disabled) {
+    cursor: pointer;
+  }
+}
