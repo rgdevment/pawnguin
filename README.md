@@ -2,6 +2,8 @@
 
 Board games for groups, played live from any phone or browser. Nothing to install: someone creates a room, the rest join with a four-letter code or a QR, and everyone sees the same game at once.
 
+The room's host picks the game for everyone. The knight's tour and the magic square are individual trials played at the same time: each player gets the same board for the round and runs their own clock. Three in a row stays as a two-seat test board.
+
 The room is the authority. Every move is validated on the server and stored with the server's time, accepted or not; a phone only sends what the player tried, never a result.
 
 ## Stack
@@ -28,6 +30,16 @@ The anticheat lives in a private Worker; this repository holds only its contract
 ```
 
 When that Worker is missing, fails or takes more than 2 s, the room records the empty verdict (`ok`) and the game goes on. Deploy `pawnguin-anticheat` before this Worker, since the binding names it.
+
+Every finished attempt of the knight's tour (`knight-tour`) and the magic square (`magic-square`) goes out with its seed, its accepted moves and `timeMs`, the server time of the last move minus `startedAt`. A `reject` marks that attempt as not valid in the room; `ok` and `suspect` change nothing a player sees. `test/fixtures/anticheat-contract.json` holds request and response examples, and the tests check what the room sends against them.
+
+The tests run against a fake anticheat (`test/fixtures/anticheat/`) that only returns canned verdicts. To try the real one locally, clone `pawnguin-anticheat` next to this repository, copy its `.dev.vars.example` to `.dev.vars` and fill it in (without it every verdict is `suspect`), then:
+
+```sh
+npm run e2e:real   # ANTICHEAT_DIR=path/to/pawnguin-anticheat to use another folder
+```
+
+It starts both Workers with `wrangler dev -c wrangler.jsonc -c ../pawnguin-anticheat/wrangler.jsonc`, plays one attempt and fails unless the verdict came from the real Worker rather than the fallback. In that mode wrangler's binding table shows `[not connected]` for `ANTICHEAT`: the label is about other `wrangler dev` sessions, and the two Workers still talk to each other.
 
 ## Deploy
 
