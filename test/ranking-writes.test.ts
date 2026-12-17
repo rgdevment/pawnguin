@@ -1,0 +1,99 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { makePersistDir, removeDir, type TestWorker } from './helpers';
+import { apiFor, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
+
+const ACCOUNT_CREATE_BUDGET = 1;
+const IMPROVING_ATTEMPT_BUDGET = 1;
+const NON_IMPROVING_ATTEMPT_BUDGET = 0;
+const DUPLICATE_HOOK_BUDGET = 0;
+const REJECT_BUDGET = 0;
+const FIRST_REPORT_BUDGET = 1;
+const SECOND_REPORT_BUDGET = 0;
+const REVIEW_DECISION_BUDGET = 1;
+
+let tw: TestWorker;
+let api: Api;
+let dir: string;
+
+beforeAll(async () => {
+  dir = makePersistDir();
+  tw = await startRankingWorker(dir);
+  api = apiFor(tw.origin);
+});
+
+afterAll(async () => {
+  await tw?.stop();
+  removeDir(dir);
+});
+
+async function player() {
+  const acct = await api.newAccount(uniqueId('w'));
+  return { ...acct, ticket: await api.ticket(acct.cookie, 'knight-tour') };
+}
+
+describe('SQLite rows written per operation', () => {
+  it('measures the header so a missing counter cannot pass', async () => {
+    const acct = await api.newAccount(uniqueId('h'));
+    expect(Number.isInteger(acct.rows)).toBe(true);
+  });
+
+  it('account creation stays within budget', async () => {
+    const acct = await api.newAccount(uniqueId('a'));
+    expect(acct.rows).toBeLessThanOrEqual(ACCOUNT_CREATE_BUDGET);
+    expect(acct.rows).toBeGreaterThan(0);
+  });
+
+  it('a ranked attempt that improves the record stays within budget', async () => {
+    const p = await player();
+    const first = await api.finish({ ticket: p.ticket, result: { won: true, timeMs: 20_000 } });
+    expect(first.rows).toBeLessThanOrEqual(IMPROVING_ATTEMPT_BUDGET);
+    expect(first.rows).toBeGreaterThan(0);
+    const better = await api.finish({ ticket: await api.ticket(p.cookie, 'knight-tour'), result: { won: true, timeMs: 10_000 } });
+    expect(better.rows).toBeLessThanOrEqual(IMPROVING_ATTEMPT_BUDGET);
+    expect(better.rows).toBeGreaterThan(0);
+  });
+
+  it('an attempt that does not improve writes nothing', async () => {
+    const p = await player();
+    await api.finish({ ticket: p.ticket, result: { won: true, timeMs: 10_000 } });
+    const worse = await api.finish({ ticket: await api.ticket(p.cookie, 'knight-tour'), result: { won: true, timeMs: 30_000 } });
+    expect(worse.rows).toBeLessThanOrEqual(NON_IMPROVING_ATTEMPT_BUDGET);
+    const equal = await api.finish({ ticket: await api.ticket(p.cookie, 'knight-tour'), result: { won: true, timeMs: 10_000 } });
+    expect(equal.rows).toBeLessThanOrEqual(NON_IMPROVING_ATTEMPT_BUDGET);
+  });
+
+  it('a duplicate hook call for the same attempt writes nothing', async () => {
+    const p = await player();
+    const attemptId = uniqueId('dup');
+    await api.finish({ ticket: p.ticket, attemptId });
+    const again = await api.finish({ ticket: p.ticket, attemptId });
+    expect(again.rows).toBeLessThanOrEqual(DUPLICATE_HOOK_BUDGET);
+  });
+
+  it('a reject verdict writes nothing', async () => {
+    const p = await player();
+    const rejected = await api.finish({ ticket: p.ticket, verdict: 'reject' });
+    expect(rejected.rows).toBeLessThanOrEqual(REJECT_BUDGET);
+  });
+
+  it('a report writes one row, the repeat none', async () => {
+    const author = await player();
+    const reporter = await api.newAccount(uniqueId('r'));
+    await api.finish({ ticket: author.ticket });
+    const first = await api.report('knight-tour-8', reporter.cookie, author.handle);
+    expect(first.rows).toBeLessThanOrEqual(FIRST_REPORT_BUDGET);
+    expect(first.rows).toBeGreaterThan(0);
+    const second = await api.report('knight-tour-8', reporter.cookie, author.handle);
+    expect(second.rows).toBeLessThanOrEqual(SECOND_REPORT_BUDGET);
+  });
+
+  it('a review decision stays within budget', async () => {
+    const author = await player();
+    await api.finish({ ticket: author.ticket, verdict: 'suspect' });
+    const approve = await api.decide('knight-tour-8', author.handle, 'pending', true);
+    expect(approve.rows).toBeLessThanOrEqual(REVIEW_DECISION_BUDGET);
+    expect(approve.rows).toBeGreaterThan(0);
+    const remove = await api.decide('knight-tour-8', author.handle, 'public', false);
+    expect(remove.rows).toBeLessThanOrEqual(REVIEW_DECISION_BUDGET);
+  });
+});
