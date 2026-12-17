@@ -1,0 +1,469 @@
+{
+  "$comment": "Examples of what the room sends to POST https://anticheat/check through the ANTICHEAT service binding, and what it accepts back. Contract version 1 (src/anticheat/contract.ts).",
+  "requests": [
+    {
+      "name": "knight-tour won on 5×5",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "knight-tour",
+        "playerId": "p1aaaaaaaaaa",
+        "attemptId": "K7QX-abcdefgh2345.2.p1aaaaaaaaaa",
+        "seed": "5:a1",
+        "moves": [
+          {
+            "move": {
+              "to": "b3"
+            },
+            "serverTime": 1797000001840,
+            "clientTime": 1797000001800
+          },
+          {
+            "move": {
+              "to": "a5"
+            },
+            "serverTime": 1797000004050
+          },
+          {
+            "move": {
+              "to": "c4"
+            },
+            "serverTime": 1797000005620
+          },
+          {
+            "move": {
+              "to": "e5"
+            },
+            "serverTime": 1797000008550,
+            "clientTime": 1797000008510
+          },
+          {
+            "move": {
+              "to": "d3"
+            },
+            "serverTime": 1797000010210
+          },
+          {
+            "move": {
+              "to": "e1"
+            },
+            "serverTime": 1797000012690
+          },
+          {
+            "move": {
+              "to": "c2"
+            },
+            "serverTime": 1797000014680,
+            "clientTime": 1797000014640
+          },
+          {
+            "move": {
+              "to": "d4"
+            },
+            "serverTime": 1797000017800
+          },
+          {
+            "move": {
+              "to": "b5"
+            },
+            "serverTime": 1797000019530
+          },
+          {
+            "move": {
+              "to": "a3"
+            },
+            "serverTime": 1797000021580,
+            "clientTime": 1797000021540
+          },
+          {
+            "move": {
+              "to": "b1"
+            },
+            "serverTime": 1797000024220
+          },
+          {
+            "move": {
+              "to": "d2"
+            },
+            "serverTime": 1797000026030
+          },
+          {
+            "move": {
+              "to": "e4"
+            },
+            "serverTime": 1797000028400,
+            "clientTime": 1797000028360
+          },
+          {
+            "move": {
+              "to": "c5"
+            },
+            "serverTime": 1797000029990
+          },
+          {
+            "move": {
+              "to": "a4"
+            },
+            "serverTime": 1797000032850
+          },
+          {
+            "move": {
+              "to": "b2"
+            },
+            "serverTime": 1797000034970,
+            "clientTime": 1797000034930
+          },
+          {
+            "move": {
+              "to": "d1"
+            },
+            "serverTime": 1797000036920
+          },
+          {
+            "move": {
+              "to": "e3"
+            },
+            "serverTime": 1797000040230
+          },
+          {
+            "move": {
+              "to": "d5"
+            },
+            "serverTime": 1797000041910,
+            "clientTime": 1797000041870
+          },
+          {
+            "move": {
+              "to": "b4"
+            },
+            "serverTime": 1797000044150
+          },
+          {
+            "move": {
+              "to": "a2"
+            },
+            "serverTime": 1797000046160
+          },
+          {
+            "move": {
+              "to": "c3"
+            },
+            "serverTime": 1797000048930,
+            "clientTime": 1797000048890
+          },
+          {
+            "move": {
+              "to": "e2"
+            },
+            "serverTime": 1797000050810
+          },
+          {
+            "move": {
+              "to": "c1"
+            },
+            "serverTime": 1797000053260
+          }
+        ],
+        "result": {
+          "won": true,
+          "timeMs": 53260,
+          "score": 25
+        }
+      }
+    },
+    {
+      "name": "knight-tour stuck",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "knight-tour",
+        "playerId": "p2bbbbbbbbbb",
+        "attemptId": "K7QX-abcdefgh2345.2.p2bbbbbbbbbb",
+        "seed": "5:a1",
+        "moves": [
+          {
+            "move": {
+              "to": "b3"
+            },
+            "serverTime": 1797000001840
+          },
+          {
+            "move": {
+              "to": "c5"
+            },
+            "serverTime": 1797000004050
+          },
+          {
+            "move": {
+              "to": "d3"
+            },
+            "serverTime": 1797000005620
+          },
+          {
+            "move": {
+              "to": "b4"
+            },
+            "serverTime": 1797000008550
+          },
+          {
+            "move": {
+              "to": "c2"
+            },
+            "serverTime": 1797000010210
+          },
+          {
+            "move": {
+              "to": "e3"
+            },
+            "serverTime": 1797000012690
+          },
+          {
+            "move": {
+              "to": "c4"
+            },
+            "serverTime": 1797000014680
+          },
+          {
+            "move": {
+              "to": "d2"
+            },
+            "serverTime": 1797000017800
+          },
+          {
+            "move": {
+              "to": "b1"
+            },
+            "serverTime": 1797000019530
+          },
+          {
+            "move": {
+              "to": "c3"
+            },
+            "serverTime": 1797000021580
+          },
+          {
+            "move": {
+              "to": "b5"
+            },
+            "serverTime": 1797000024220
+          },
+          {
+            "move": {
+              "to": "d4"
+            },
+            "serverTime": 1797000026030
+          },
+          {
+            "move": {
+              "to": "e2"
+            },
+            "serverTime": 1797000028400
+          },
+          {
+            "move": {
+              "to": "c1"
+            },
+            "serverTime": 1797000029990
+          },
+          {
+            "move": {
+              "to": "a2"
+            },
+            "serverTime": 1797000032850
+          }
+        ],
+        "result": {
+          "won": false,
+          "timeMs": 32850,
+          "score": 16
+        }
+      }
+    },
+    {
+      "name": "knight-tour quit before the first jump",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "knight-tour",
+        "playerId": "p3cccccccccc",
+        "attemptId": "K7QX-abcdefgh2345.2.p3cccccccccc",
+        "seed": "e4",
+        "moves": [],
+        "result": {
+          "won": false,
+          "timeMs": 0,
+          "score": 1
+        }
+      }
+    },
+    {
+      "name": "magic-square won after a fix",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "magic-square",
+        "playerId": "p1aaaaaaaaaa",
+        "attemptId": "K7QX-abcdefgh2345.3.p1aaaaaaaaaa",
+        "seed": "3:5=1",
+        "moves": [
+          {
+            "move": {
+              "cell": 0,
+              "value": 2
+            },
+            "serverTime": 1797000001840
+          },
+          {
+            "move": {
+              "cell": 1,
+              "value": 7
+            },
+            "serverTime": 1797000004050
+          },
+          {
+            "move": {
+              "cell": 2,
+              "value": 6
+            },
+            "serverTime": 1797000005620
+          },
+          {
+            "move": {
+              "cell": 3,
+              "value": 9
+            },
+            "serverTime": 1797000008550
+          },
+          {
+            "move": {
+              "cell": 4,
+              "value": 5
+            },
+            "serverTime": 1797000010210
+          },
+          {
+            "move": {
+              "cell": 6,
+              "value": 4
+            },
+            "serverTime": 1797000012690
+          },
+          {
+            "move": {
+              "cell": 7,
+              "value": 3
+            },
+            "serverTime": 1797000014680
+          },
+          {
+            "move": {
+              "cell": 0,
+              "value": 8
+            },
+            "serverTime": 1797000017800
+          },
+          {
+            "move": {
+              "cell": 0,
+              "value": 2
+            },
+            "serverTime": 1797000019530
+          },
+          {
+            "move": {
+              "cell": 8,
+              "value": 8
+            },
+            "serverTime": 1797000021580
+          }
+        ],
+        "result": {
+          "won": true,
+          "timeMs": 21580
+        }
+      }
+    },
+    {
+      "name": "magic-square quit with a cleared cell",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "magic-square",
+        "playerId": "p2bbbbbbbbbb",
+        "attemptId": "K7QX-abcdefgh2345.3.p2bbbbbbbbbb",
+        "seed": "3:5=1",
+        "moves": [
+          {
+            "move": {
+              "cell": 0,
+              "value": 4
+            },
+            "serverTime": 1797000002100
+          },
+          {
+            "move": {
+              "cell": 0,
+              "value": null
+            },
+            "serverTime": 1797000004300,
+            "clientTime": 1797000004260
+          }
+        ],
+        "result": {
+          "won": false,
+          "timeMs": 4300
+        }
+      }
+    }
+  ],
+  "responses": [
+    {
+      "name": "ok",
+      "status": 200,
+      "body": {
+        "verdict": "ok",
+        "reasons": []
+      }
+    },
+    {
+      "name": "suspect",
+      "status": 200,
+      "body": {
+        "verdict": "suspect",
+        "reasons": [
+          "example:suspect"
+        ]
+      }
+    },
+    {
+      "name": "reject",
+      "status": 200,
+      "body": {
+        "verdict": "reject",
+        "reasons": [
+          "replay:knight-tour:illegal_jump"
+        ]
+      }
+    },
+    {
+      "name": "malformed request",
+      "status": 400,
+      "body": {
+        "verdict": "reject",
+        "reasons": [
+          "malformed:version"
+        ]
+      }
+    }
+  ]
+}
