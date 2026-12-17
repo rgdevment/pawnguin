@@ -482,7 +482,7 @@ describe('rounds', () => {
     await requestsFor(code, 1);
   });
 
-  it('does not wait for an offline player and sends their attempt as quit', async () => {
+  it('holds the attempt of an offline player for the grace period, then sends it as quit', async () => {
     await control('/_reset');
     const { code, a, b } = await setup();
     await pick(a, 'knight-tour');
@@ -491,6 +491,10 @@ describe('rounds', () => {
     const gone = a.nextState((s) => s.players.find((p) => p.id === b.playerId)?.online === false);
     await b.close();
     await gone;
+    const held = a.next((m) => m.t === 'rejected' && m.reason === 'game-in-progress');
+    a.send({ t: 'reset' });
+    await held;
+    await wait(450);
     const next = a.nextState((s) => s.trial!.round > sb.trial!.round);
     a.send({ t: 'reset' });
     await next;
@@ -507,6 +511,7 @@ describe('rounds', () => {
     const gone = a.nextState((s) => s.players.find((p) => p.id === b.playerId)?.online === false);
     await b.close();
     await gone;
+    await wait(450);
     await pick(a, 'knight-tour');
     const [req] = await requestsFor(code, 1);
     expect(req).toMatchObject({ gameId: 'magic-square', playerId: b.playerId, result: { won: false, timeMs: 0 } });
