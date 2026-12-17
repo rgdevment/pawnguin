@@ -38,25 +38,18 @@ export function checkersBoard(onMove: (move: string) => void): CheckersBoard {
     return prefix.length === 0 ? [] : moves.filter((m) => startsWith(m.path, prefix));
   }
 
-  // A tap on the final square finishes the move; when two routes end there, each landing is tapped in turn.
+  // A tap on the final square finishes the move; when final squares are ambiguous, every landing is tapped in turn.
   function targetsOf(options: readonly CheckersMove[]): Map<number, CheckersMove | null> {
-    const steps = new Set<number>();
-    const finishes = new Map<number, CheckersMove>();
-    const byEnd = new Map<number, CheckersMove[]>();
-    for (const move of options) {
-      if (move.path.length === prefix.length) continue;
-      const end = move.path.at(-1)!;
-      byEnd.set(end, [...(byEnd.get(end) ?? []), move]);
-    }
-    for (const [end, routes] of byEnd) {
-      if (routes.length === 1) finishes.set(end, routes[0]!);
-      else for (const route of routes) steps.add(route.path[prefix.length]!);
-    }
     const targets = new Map<number, CheckersMove | null>();
-    for (const square of steps) targets.set(square, null);
-    for (const [square, move] of finishes) if (!steps.has(square)) targets.set(square, move);
     const complete = options.find((move) => move.path.length === prefix.length);
-    if (complete && !targets.has(prefix.at(-1)!)) targets.set(prefix.at(-1)!, complete);
+    if (complete) targets.set(prefix.at(-1)!, complete);
+    const open = options.filter((move) => move.path.length > prefix.length);
+    const ends = open.map((move) => move.path.at(-1)!);
+    const direct = new Set(ends).size === ends.length && ends.every((end) => !targets.has(end));
+    for (const move of open) {
+      const square = direct ? move.path.at(-1)! : move.path[prefix.length]!;
+      if (!targets.has(square)) targets.set(square, direct ? move : null);
+    }
     return targets;
   }
 

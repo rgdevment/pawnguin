@@ -68,6 +68,7 @@ export function chessBoard(onMove: (move: string) => void): ChessBoard {
       picker.replaceChildren();
       return;
     }
+    if (picker.classList.contains('flex')) return;
     const options = pendingPromotion;
     const seatPiece = (kind: string): string => (view?.state.turn === 0 ? kind.toUpperCase() : kind);
     const buttons = PROMOTION_CHOICES.map((choice) => {
@@ -94,7 +95,8 @@ export function chessBoard(onMove: (move: string) => void): ChessBoard {
         cancel,
       ),
     );
-    if (picker.classList.replace('hidden', 'flex')) buttons[0]?.focus();
+    picker.classList.replace('hidden', 'flex');
+    buttons[0]?.focus();
   }
 
   function draw(): void {
