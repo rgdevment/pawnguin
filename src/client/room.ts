@@ -5,6 +5,7 @@ import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
 import { knightView } from './views/knight';
+import { soloView } from './views/solo';
 import { squareView } from './views/square';
 import { threeView } from './views/three';
 import { AVATAR_COLORS, nameOf, type GameView, type ViewContext } from './views/types';
@@ -76,7 +77,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   let state: PublicState | null = null;
   let offset = 0;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
-  let view: { game: GameId; view: GameView } | null = null;
+  let view: { key: GameId | 'solo'; view: GameView } | null = null;
   let pickerOpen = false;
 
   const statusPill = h('span', { class: 'rounded-full bg-sand px-3 py-1 text-sm font-semibold text-muted', role: 'status' });
@@ -237,12 +238,15 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
 
   function render(): void {
     if (!state) return;
-    if (view?.game !== state.game) {
-      view = { game: state.game, view: GAMES[state.game].view(ctx) };
+    const solo = state.mode === 'solo';
+    const key = solo ? 'solo' : state.game;
+    if (view?.key !== key) {
+      view = { key, view: solo ? soloView(ctx) : GAMES[state.game].view(ctx) };
       gameSlot.replaceChildren(view.view.el);
       pickerOpen = false;
     }
-    roomPanel.hidden = state.mode === 'solo';
+    roomPanel.hidden = solo;
+    picker.hidden = solo;
     renderPicker();
     renderPlayers(state);
     view.view.render(state, me);

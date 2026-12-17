@@ -152,8 +152,8 @@ export function renderHome(root: HTMLElement, go: (path: string) => void, initia
       h(
         'div',
         { class: 'flex flex-col gap-2 rounded-3xl border border-line p-4 sm:p-6' },
-        h('p', { class: 'font-display text-lg font-semibold' }, 'Practica a solas'),
-        h('p', { class: 'text-sm text-muted' }, 'Salto del caballo o cuadrado mágico con tu reloj. Cada intento trae un tablero nuevo.'),
+        h('p', { class: 'font-display text-lg font-semibold' }, 'En solitario'),
+        h('p', { class: 'text-sm text-muted' }, 'Salto del caballo o cuadrado mágico, en práctica o por el ranking. Cada intento empieza distinto.'),
         soloButton,
       ),
     ),

@@ -7,7 +7,7 @@ import { formatTime, trialView, type TrialBoardView } from './trial';
 const KNIGHT_SVG =
   '<svg width="78%" height="78%" viewBox="0 0 40 40" aria-hidden="true"><path d="M11 34h19v-3H11z M13 31c0-6 4-9 6-13-3 1-5 0-6-2l7-8c3-1 7 0 9 4 2 5 2 11 0 19z" fill="#fff" stroke="#1c1d21" stroke-width="1.5" stroke-linejoin="round"/><circle cx="23" cy="12" r="1.6" fill="#1c1d21"/></svg>';
 
-function knightBoard(ctx: ViewContext): TrialBoardView {
+export function knightBoard(ctx: ViewContext): TrialBoardView {
   const grid = h('div', { class: 'grid overflow-hidden rounded-xl shadow-[0_0_0_2px_#1c1d21]', role: 'group', 'aria-label': 'Tablero del caballo' });
   const count = h('p', { class: 'text-[15px]' });
   const el = h('div', { class: '@container flex w-full max-w-[560px] flex-col gap-3' }, grid, count);

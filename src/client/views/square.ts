@@ -10,7 +10,7 @@ function lineNames(size: number): string[] {
   return [...rows, ...cols, 'Diag. ↘', 'Diag. ↙'];
 }
 
-function squareBoard(ctx: ViewContext): TrialBoardView {
+export function squareBoard(ctx: ViewContext): TrialBoardView {
   const grid = h('div', { class: 'grid gap-2', role: 'group', 'aria-label': 'Cuadrado' });
   const sums = h('div', { class: 'flex flex-wrap gap-1.5' });
   const pad = h('div', { class: 'grid grid-cols-5 gap-1.5', role: 'group', 'aria-label': 'Números' });
