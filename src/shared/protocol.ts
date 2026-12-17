@@ -1,5 +1,10 @@
+import { KNIGHT_TOUR_ID } from './games/knight-tour';
+import { MAGIC_SQUARE_ID } from './games/magic-square';
+import { isTrialGame, type TrialBoard, type TrialGameId } from './games/trials';
+
 export const MAX_MESSAGE_BYTES = 2048;
 export const MAX_NAME_LENGTH = 24;
+export const MAX_TICKET_LENGTH = 512;
 
 // No 0/O or 1/I: codes are read aloud and typed on phones.
 export const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -21,12 +26,21 @@ export function cleanName(input: unknown): string | null {
   return Array.from(name).slice(0, MAX_NAME_LENGTH).join('');
 }
 
+export const THREE_IN_A_ROW_ID = 'three-in-a-row';
+export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId;
+export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, THREE_IN_A_ROW_ID];
+
+export type RoomMode = 'room' | 'solo';
+
 export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
   | { t: 'stand' }
   | { t: 'move'; move: unknown; clientTime?: number }
-  | { t: 'reset' };
+  | { t: 'reset' }
+  | { t: 'pick'; game: GameId }
+  | { t: 'start'; ticket?: string; game?: TrialGameId; size?: number }
+  | { t: 'quit' };
 
 export type Mark = 0 | 1;
 export type Outcome = { kind: 'win'; seat: Mark; line: readonly number[] } | { kind: 'draw' };
@@ -46,11 +60,37 @@ export interface PublicBoard {
   lastMoveAt: number | null;
 }
 
+export type AttemptStatus = 'playing' | 'won' | 'stuck' | 'quit';
+
+export interface PublicAttempt {
+  playerId: string;
+  status: AttemptStatus;
+  startedAt: number;
+  timeMs: number | null;
+  done: number;
+  total: number;
+  voided: boolean;
+  ranked: boolean;
+}
+
+export interface PublicTrial {
+  game: TrialGameId;
+  round: number;
+  size: number;
+  attempts: PublicAttempt[];
+  mine: TrialBoard | null;
+}
+
 export interface PublicState {
   code: string;
+  mode: RoomMode;
+  now: number;
+  host: string | null;
+  game: GameId;
   players: PublicPlayer[];
   seats: (string | null)[];
-  board: PublicBoard;
+  board: PublicBoard | null;
+  trial: PublicTrial | null;
 }
 
 export type RejectReason =
@@ -62,7 +102,13 @@ export type RejectReason =
   | 'no-free-seat'
   | 'waiting-for-players'
   | 'seat-held'
-  | 'game-in-progress';
+  | 'game-in-progress'
+  | 'not-host'
+  | 'no-attempt'
+  | 'already-played'
+  | 'fixed-cell'
+  | 'move-limit'
+  | 'too-soon';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
@@ -93,7 +139,29 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'sit':
     case 'stand':
     case 'reset':
+    case 'quit':
       return { t: msg['t'] };
+    case 'start': {
+      const { ticket, game, size } = msg;
+      const start: Extract<ClientMessage, { t: 'start' }> = { t: 'start' };
+      if (ticket !== undefined) {
+        if (typeof ticket !== 'string' || ticket.length === 0 || ticket.length > MAX_TICKET_LENGTH) return null;
+        start.ticket = ticket;
+      }
+      if (game !== undefined) {
+        if (!isTrialGame(game)) return null;
+        start.game = game;
+      }
+      if (size !== undefined) {
+        if (!Number.isInteger(size) || (size as number) < 3 || (size as number) > 8) return null;
+        start.size = size as number;
+      }
+      return start;
+    }
+    case 'pick': {
+      const game = msg['game'];
+      return GAME_IDS.includes(game as GameId) ? { t: 'pick', game: game as GameId } : null;
+    }
     case 'move': {
       const clientTime = msg['clientTime'];
       if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) {

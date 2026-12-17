@@ -66,8 +66,8 @@ describe('anticheat service binding (end to end)', () => {
     const times: number[] = [];
     for (const [who, cell, ct] of plan) {
       who.send(ct === undefined ? { t: 'move', move: { cell } } : { t: 'move', move: { cell }, clientTime: ct });
-      const s = await b.nextState((x) => x.board.cells[cell] !== null);
-      times.push(s.board.lastMoveAt!);
+      const s = await b.nextState((x) => x.board!.cells[cell] !== null);
+      times.push(s.board!.lastMoveAt!);
     }
     const reqs = await waitForRequests(2);
     await wait(300);
@@ -103,7 +103,7 @@ describe('anticheat service binding (end to end)', () => {
     await control('/_reset');
     const { a, b } = await table();
     a.send({ t: 'move', move: { cell: 0 } });
-    await b.nextState((s) => s.board.moves === 1);
+    await b.nextState((s) => s.board!.moves === 1);
     a.send({ t: 'move', move: { cell: 1 } }); // not your turn
     await a.next((m) => m.t === 'rejected');
     await wait(500);
@@ -117,18 +117,18 @@ describe('anticheat service binding (end to end)', () => {
     const plan: [Client, number][] = [[a, 0], [b, 3], [a, 1], [b, 4], [a, 2]];
     for (const [who, cell] of plan) {
       who.send({ t: 'move', move: { cell } });
-      await b.nextState((s) => s.board.cells[cell] !== null);
+      await b.nextState((s) => s.board!.cells[cell] !== null);
     }
     const t0 = Date.now();
-    const round2 = b.nextState((s) => s.board.round === 2);
+    const round2 = b.nextState((s) => s.board!.round === 2);
     a.send({ t: 'reset' });
     await round2;
     b.send({ t: 'move', move: { cell: 4 } }); // seat 0 is a, so b is out of turn
     await b.next((m) => m.t === 'rejected' && m.reason === 'not-your-turn');
-    const moved = b.nextState((s) => s.board.moves === 1);
+    const moved = b.nextState((s) => s.board!.moves === 1);
     a.send({ t: 'move', move: { cell: 4 } });
     const s = await moved;
-    expect(s.board.cells[4]).toBe(0);
+    expect(s.board!.cells[4]).toBe(0);
     expect(Date.now() - t0).toBeLessThan(2000); // well before the fake answers
   });
 
@@ -139,10 +139,10 @@ describe('anticheat service binding (end to end)', () => {
     const plan: [Client, number][] = [[a, 0], [b, 3], [a, 1], [b, 4], [a, 2]];
     for (const [who, cell] of plan) {
       who.send({ t: 'move', move: { cell } });
-      await b.nextState((s) => s.board.cells[cell] !== null);
+      await b.nextState((s) => s.board!.cells[cell] !== null);
     }
     await waitForRequests(2);
-    const next = b.nextState((s) => s.board.round === 2);
+    const next = b.nextState((s) => s.board!.round === 2);
     b.send({ t: 'reset' });
     await next;
   });
@@ -154,7 +154,7 @@ describe('anticheat service binding (end to end)', () => {
     open.push(w);
     for (const [who, cell] of [[a, 0], [b, 3], [a, 1], [b, 4]] as [Client, number][]) {
       who.send({ t: 'move', move: { cell } });
-      await b.nextState((x) => x.board.cells[cell] !== null);
+      await b.nextState((x) => x.board!.cells[cell] !== null);
     }
     // Ann leaves mid-round; the newcomer takes her (offline) seat and completes her line.
     const gone = b.nextState((x) => x.players.find((p) => p.id === a.playerId)?.online === false);
@@ -168,8 +168,8 @@ describe('anticheat service binding (end to end)', () => {
     w.send({ t: 'sit' });
     await seated;
     w.send({ t: 'move', move: { cell: 2 } });
-    const end = await b.nextState((x) => x.board.outcome !== null);
-    expect(end.board.outcome).toMatchObject({ kind: 'win', seat: 0 });
+    const end = await b.nextState((x) => x.board!.outcome !== null);
+    expect(end.board!.outcome).toMatchObject({ kind: 'win', seat: 0 });
 
     const reqs = await waitForRequests(3);
     await wait(300);
@@ -189,7 +189,7 @@ describe('anticheat service binding (end to end)', () => {
     const plan: [Client, unknown][] = [[a, { cell: 0, junk: 'x', playerId: 'evil' }], [b, { cell: 3 }], [a, { cell: 1 }], [b, { cell: 4 }], [a, { cell: 2 }]];
     for (const [who, move] of plan) {
       who.send({ t: 'move', move });
-      await b.nextState((s) => s.board.cells[(move as { cell: number }).cell] !== null);
+      await b.nextState((s) => s.board!.cells[(move as { cell: number }).cell] !== null);
     }
     const reqs = await waitForRequests(2);
     const ra = reqs.find((r) => r.body.playerId === a.playerId)!.body;

@@ -10,6 +10,7 @@
     "dev": "wrangler dev",
     "typecheck": "wrangler types --check && tsc -p tsconfig.worker.json && tsc -p tsconfig.client.json && tsc -p tsconfig.node.json",
     "test": "vitest run",
+    "e2e:real": "npm run build && node scripts/e2e-real.mjs",
     "types": "wrangler types",
     "deploy": "wrangler deploy"
   },

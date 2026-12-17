@@ -98,9 +98,9 @@ describe('seats', () => {
     const b = await join(code, 'Bob');
     b.send({ t: 'sit' });
     await a.nextState((s) => s.seats.every((x) => x !== null));
-    const moved = b.nextState((s) => s.board.moves === 1);
+    const moved = b.nextState((s) => s.board!.moves === 1);
     a.send({ t: 'move', move: { cell: 0 } });
-    expect((await moved).board.cells[0]).toBe(0);
+    expect((await moved).board!.cells[0]).toBe(0);
   });
 
   async function offlineTable() {
@@ -151,20 +151,20 @@ describe('seats', () => {
     a.send({ t: 'sit' });
     b.send({ t: 'sit' });
     await b.nextState((s) => s.seats.every((x) => x !== null));
-    let r2 = b.nextState((s) => s.board.round === 2);
+    let r2 = b.nextState((s) => s.board!.round === 2);
     a.send({ t: 'reset' }); // no moves yet
     await r2;
     a.send({ t: 'move', move: { cell: 0 } });
-    await b.nextState((s) => s.board.moves === 1);
+    await b.nextState((s) => s.board!.moves === 1);
     const p = b.next(isRejected('game-in-progress'));
     b.send({ t: 'reset' });
     await p;
     // Finish the round: a wins on 0,1,2.
     for (const [who, cell] of [[b, 3], [a, 1], [b, 4], [a, 2]] as [Client, number][]) {
       who.send({ t: 'move', move: { cell } });
-      await a.nextState((s) => s.board.cells[cell] !== null);
+      await a.nextState((s) => s.board!.cells[cell] !== null);
     }
-    r2 = a.nextState((s) => s.board.round === 3);
+    r2 = a.nextState((s) => s.board!.round === 3);
     b.send({ t: 'reset' });
     await r2;
   });

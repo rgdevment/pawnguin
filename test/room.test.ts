@@ -106,8 +106,8 @@ describe('protocol handling', () => {
     expect(await a.next((m) => m.t === 'error')).toEqual({ t: 'error', reason: 'too-large' });
     // Still works.
     a.send({ t: 'move', move: { cell: 0 } });
-    const s = await b.nextState((x) => x.board.moves === 1);
-    expect(s.board.cells[0]).toBe(0);
+    const s = await b.nextState((x) => x.board!.moves === 1);
+    expect(s.board!.cells[0]).toBe(0);
   });
   it('answers the ping auto-response', async () => {
     const code = await createRoom(tw.origin);
@@ -120,25 +120,25 @@ describe('protocol handling', () => {
 describe('gameplay', () => {
   it('broadcasts a move to everyone with the same board', async () => {
     const { a, b, w } = await table();
-    const forB = b.nextState((s) => s.board.moves === 1);
-    const forW = w.nextState((s) => s.board.moves === 1);
+    const forB = b.nextState((s) => s.board!.moves === 1);
+    const forW = w.nextState((s) => s.board!.moves === 1);
     const before = Date.now();
     a.send({ t: 'move', move: { cell: 4 } });
     const [sb, sw] = await Promise.all([forB, forW]);
     expect(sb.board).toEqual(sw.board);
-    expect(sb.board.cells[4]).toBe(0);
-    expect(sb.board.turn).toBe(1);
-    expect(sb.board.lastMoveAt).toBeGreaterThanOrEqual(before - 50);
+    expect(sb.board!.cells[4]).toBe(0);
+    expect(sb.board!.turn).toBe(1);
+    expect(sb.board!.lastMoveAt).toBeGreaterThanOrEqual(before - 50);
     expect(sb.seats).toEqual([a.playerId, b.playerId]);
     // Mover gets it too.
-    expect((await a.nextState((s) => s.board.moves === 2).catch(() => null)) === null).toBe(true); // nothing extra
-    expect(a.messages.some((m) => m.t === 'state' && m.state.board.moves === 1)).toBe(true);
+    expect((await a.nextState((s) => s.board!.moves === 2).catch(() => null)) === null).toBe(true); // nothing extra
+    expect(a.messages.some((m) => m.t === 'state' && m.state.board!.moves === 1)).toBe(true);
   });
 
   it('rejects illegal moves with the right reason and leaves the board alone', async () => {
     const { code, a, b, w } = await table();
     a.send({ t: 'move', move: { cell: 0 } });
-    await b.nextState((s) => s.board.moves === 1);
+    await b.nextState((s) => s.board!.moves === 1);
     const base = await snapshot(code);
 
     const cases: [Client, unknown, string][] = [
@@ -167,31 +167,31 @@ describe('gameplay', () => {
     expect(after.board).toEqual(base.board);
     expect(after.seats).toEqual(base.seats);
     // No state broadcast reached the others for rejected moves.
-    const extra = [a, w].flatMap((c) => c.messages.filter((m) => m.t === 'state' && m.state.board.moves > 1));
+    const extra = [a, w].flatMap((c) => c.messages.filter((m) => m.t === 'state' && m.state.board!.moves > 1));
     expect(extra).toHaveLength(0);
   });
 
   it('ignores client-supplied playerId / at / seq', async () => {
     const { code, a, b } = await table();
     const forged = Date.now() - 10 * 3600_000;
-    const p = b.nextState((s) => s.board.moves === 1);
+    const p = b.nextState((s) => s.board!.moves === 1);
     a.send({ t: 'move', move: { cell: 2, playerId: b.playerId, at: forged, seq: 99, mark: 1 }, playerId: b.playerId, at: forged, seq: 99 });
     const s = await p;
-    expect(s.board.cells[2]).toBe(0); // a's seat, not b's
-    expect(s.board.lastMoveAt).not.toBe(forged);
-    expect(Math.abs((s.board.lastMoveAt ?? 0) - Date.now())).toBeLessThan(5000);
-    expect((await snapshot(code)).board.turn).toBe(1);
+    expect(s.board!.cells[2]).toBe(0); // a's seat, not b's
+    expect(s.board!.lastMoveAt).not.toBe(forged);
+    expect(Math.abs((s.board!.lastMoveAt ?? 0) - Date.now())).toBeLessThan(5000);
+    expect((await snapshot(code)).board!.turn).toBe(1);
   });
 
   it('advances moves and lastMoveAt monotonically', async () => {
     const { a, b } = await table();
     a.send({ t: 'move', move: { cell: 0 } });
-    const s1 = await b.nextState((s) => s.board.moves === 1);
+    const s1 = await b.nextState((s) => s.board!.moves === 1);
     await wait(20);
     b.send({ t: 'move', move: { cell: 1 } });
-    const s2 = await a.nextState((s) => s.board.moves === 2);
-    expect(s2.board.lastMoveAt!).toBeGreaterThan(s1.board.lastMoveAt!);
-    expect(s2.board.turn).toBe(0);
+    const s2 = await a.nextState((s) => s.board!.moves === 2);
+    expect(s2.board!.lastMoveAt!).toBeGreaterThan(s1.board!.lastMoveAt!);
+    expect(s2.board!.turn).toBe(0);
   });
 
   it('ends the game on a winning line, then rejects moves; reset starts round 2', async () => {
@@ -199,11 +199,11 @@ describe('gameplay', () => {
     const seq: [Client, number][] = [[a, 0], [b, 3], [a, 1], [b, 4], [a, 2]];
     for (const [who, cell] of seq) {
       who.send({ t: 'move', move: { cell } });
-      await w.nextState((s) => s.board.cells[cell] !== null);
+      await w.nextState((s) => s.board!.cells[cell] !== null);
     }
     const end = await snapshot(code);
-    expect(end.board.outcome).toEqual({ kind: 'win', seat: 0, line: [0, 1, 2] });
-    expect(end.board.moves).toBe(5);
+    expect(end.board!.outcome).toEqual({ kind: 'win', seat: 0, line: [0, 1, 2] });
+    expect(end.board!.moves).toBe(5);
 
     const p = b.next(isRejected('game-over'));
     b.send({ t: 'move', move: { cell: 8 } });
@@ -214,14 +214,14 @@ describe('gameplay', () => {
     const pw = w.next(isRejected('not-seated'));
     w.send({ t: 'reset' });
     await pw;
-    expect((await snapshot(code)).board.round).toBe(1);
+    expect((await snapshot(code)).board!.round).toBe(1);
 
     // Seated player can.
-    const next = w.nextState((s) => s.board.round === 2);
+    const next = w.nextState((s) => s.board!.round === 2);
     b.send({ t: 'reset' });
     const s = await next;
     expect(s.board).toMatchObject({ round: 2, outcome: null, moves: 0, lastMoveAt: null, turn: 0 });
-    expect(s.board.cells.every((c) => c === null)).toBe(true);
+    expect(s.board!.cells.every((c) => c === null)).toBe(true);
     expect(s.seats).toEqual([a.playerId, b.playerId]);
   });
 
@@ -230,9 +230,9 @@ describe('gameplay', () => {
     const order = [0, 1, 2, 4, 3, 5, 7, 6, 8];
     for (const [i, cell] of order.entries()) {
       (i % 2 === 0 ? a : b).send({ t: 'move', move: { cell } });
-      await w.nextState((s) => s.board.cells[cell] !== null);
+      await w.nextState((s) => s.board!.cells[cell] !== null);
     }
-    expect((await snapshot(code)).board.outcome).toEqual({ kind: 'draw' });
+    expect((await snapshot(code)).board!.outcome).toEqual({ kind: 'draw' });
   });
 
   it('handles seats: third sitter has no free seat; stand frees it', async () => {
@@ -256,7 +256,7 @@ describe('reconnect', () => {
   it('restores identity, seat and board from the token; marks online flag', async () => {
     const { code, a, b, w } = await table();
     a.send({ t: 'move', move: { cell: 4 } });
-    await b.nextState((s) => s.board.moves === 1);
+    await b.nextState((s) => s.board!.moves === 1);
     expect(a.token).not.toBe('');
 
     const offline = w.nextState((s) => s.players.find((p) => p.id === a.playerId)?.online === false);
@@ -272,14 +272,14 @@ describe('reconnect', () => {
     if (welcome?.t !== 'welcome') throw new Error('no welcome');
     expect(welcome.state.seats).toEqual([a.playerId, b.playerId]);
     expect(welcome.state).toEqual(await snapshotNoSnapPlayer(code, welcome.state));
-    expect(welcome.state.board.cells[4]).toBe(0);
+    expect(welcome.state.board!.cells[4]).toBe(0);
     expect(welcome.state.players).toHaveLength(3);
 
     // Still plays from its seat.
     b.send({ t: 'move', move: { cell: 0 } });
-    await a2.nextState((x) => x.board.moves === 2);
+    await a2.nextState((x) => x.board!.moves === 2);
     a2.send({ t: 'move', move: { cell: 8 } });
-    await w.nextState((x) => x.board.moves === 3);
+    await w.nextState((x) => x.board!.moves === 3);
   });
 
   it('unknown token makes a new player', async () => {
@@ -307,14 +307,14 @@ describe('reconnect', () => {
 // The welcome state was captured before the snapshot watcher joined, so compare ignoring that watcher.
 async function snapshotNoSnapPlayer(code: string, welcome: PublicState): Promise<PublicState> {
   const s = await snapshot(code);
-  return { ...s, players: s.players.filter((p) => p.name !== 'snap').map((p) => ({ ...p, online: welcome.players.find((q) => q.id === p.id)?.online ?? p.online })) };
+  return { ...s, now: welcome.now, players: s.players.filter((p) => p.name !== 'snap').map((p) => ({ ...p, online: welcome.players.find((q) => q.id === p.id)?.online ?? p.online })) };
 }
 
 describe('persistence across worker restarts', () => {
   it('keeps the room, seats and board after dispose + start on the same persist dir', async () => {
     const { code, a, b } = await table();
     a.send({ t: 'move', move: { cell: 4 } });
-    await b.nextState((s) => s.board.moves === 1);
+    await b.nextState((s) => s.board!.moves === 1);
     const before = await snapshot(code);
     const token = b.token;
     await Promise.all(open.splice(0).map((c) => c.close().catch(() => {})));
@@ -330,6 +330,6 @@ describe('persistence across worker restarts', () => {
     expect(welcome.state.board).toEqual(before.board);
     expect(welcome.state.seats).toEqual(before.seats);
     b2.send({ t: 'move', move: { cell: 0 } });
-    await b2.nextState((s) => s.board.moves === 2);
+    await b2.nextState((s) => s.board!.moves === 2);
   });
 });

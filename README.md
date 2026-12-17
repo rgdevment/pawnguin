@@ -2,7 +2,11 @@
 
 Board games for groups, played live from any phone or browser. Nothing to install: someone creates a room, the rest join with a four-letter code or a QR, and everyone sees the same game at once.
 
-The room is the authority. Every move is validated on the server and stored with the server's time, accepted or not; a phone only sends what the player tried, never a result.
+The room's host picks the game for everyone. The knight's tour and the magic square are individual trials played at the same time: each player gets the same board for the round and runs their own clock. Three in a row stays as a two-seat test board.
+
+The room is the authority. Every move is validated on the server and every accepted one is stored with the server's time; a phone only sends what the player tried, never a result. Rejected moves are only counted.
+
+"Play alone" opens a room for one player, where every attempt at the knight's tour or the magic square draws a new board.
 
 ## Stack
 
@@ -19,6 +23,10 @@ npm test
 npm run typecheck
 ```
 
+## Storage
+
+Each room is one SQLite Durable Object, billed by rows written, so the room writes as little as it can. An attempt is one row: its accepted moves wait in the player's WebSocket attachment, which survives hibernation, and reach that row every 32 moves, when the attempt ends and when the socket closes. If the room restarts in between, the attempt goes back to its last saved move and stays replayable. A full 8×8 knight's tour writes 4 rows, start and verdict included; `test/writes.test.ts` fails above 6.
+
 ## Anticheat
 
 The anticheat lives in a private Worker; this repository holds only its contract (`src/anticheat/contract.ts`) and the empty fallback. When a round ends, the room sends each player's attempt (every accepted move with its server time) to a service binding named `ANTICHEAT` as `POST /check`, and stores the verdict (`ok`, `suspect` or `reject`) next to the attempt:
@@ -28,6 +36,18 @@ The anticheat lives in a private Worker; this repository holds only its contract
 ```
 
 When that Worker is missing, fails or takes more than 2 s, the room records the empty verdict (`ok`) and the game goes on. Deploy `pawnguin-anticheat` before this Worker, since the binding names it.
+
+Every finished attempt of the knight's tour (`knight-tour`) and the magic square (`magic-square`) goes out with its seed, its accepted moves and `timeMs`, the server time of the last move minus `startedAt`. A `reject` marks that attempt as not valid in the room; `ok` and `suspect` change nothing a player sees. `test/fixtures/anticheat-contract.json` holds request and response examples, and the tests check what the room sends against them.
+
+Once the verdict of a knight's tour or magic square attempt is stored, the room calls `onAttemptFinished` (`src/server/attempts/finished.ts`), with the common result and the verdict, in a room or alone. It does nothing yet; records and rankings hook in there. It may run twice for one attempt after a restart, so whatever it does must be idempotent by `attemptId`.
+
+The tests run against a fake anticheat (`test/fixtures/anticheat/`) that only returns canned verdicts. To try the real one locally, clone `pawnguin-anticheat` next to this repository, copy its `.dev.vars.example` to `.dev.vars` and fill it in (without it every verdict is `suspect`), then:
+
+```sh
+npm run e2e:real   # ANTICHEAT_DIR=path/to/pawnguin-anticheat to use another folder
+```
+
+It starts both Workers with `wrangler dev -c wrangler.jsonc -c ../pawnguin-anticheat/wrangler.jsonc`, plays one attempt and fails unless the verdict came from the real Worker rather than the fallback. In that mode wrangler's binding table shows `[not connected]` for `ANTICHEAT`: the label is about other `wrangler dev` sessions, and the two Workers still talk to each other.
 
 ## Deploy
 

@@ -1,12 +1,14 @@
 import { renderSVG } from 'uqr';
-import type { ErrorReason, Mark, PublicState, RejectReason, ServerMessage } from '../shared/protocol';
+import { GAME_IDS, type ErrorReason, type GameId, type PublicState, type RejectReason, type ServerMessage } from '../shared/protocol';
+import { isTrialGame } from '../shared/games/trials';
 import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
-
-const MARKS = ['X', 'O'] as const;
-const MARK_COLORS = ['text-accent', 'text-blue'] as const;
-const AVATAR_COLORS = ['#c8352a', '#2f6fb3', '#a85a12', '#2f7a5a', '#7a4fb0', '#5a5f6b'];
+import { knightView } from './views/knight';
+import { soloView } from './views/solo';
+import { squareView } from './views/square';
+import { threeView } from './views/three';
+import { AVATAR_COLORS, nameOf, type GameView, type ViewContext } from './views/types';
 
 const STATUS_TEXT: Record<ConnectionStatus, string> = {
   connecting: 'Conectando…',
@@ -27,6 +29,18 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'waiting-for-players': 'Esperen a que se sienten los dos jugadores.',
   'seat-held': 'Ese asiento se guarda unos segundos por si su dueño vuelve.',
   'game-in-progress': 'Terminen la partida antes de empezar otra.',
+  'not-host': 'Solo quien está a cargo de la sala elige la prueba y abre rondas.',
+  'no-attempt': 'Toca Empezar para jugar esta ronda.',
+  'already-played': 'Ya jugaste esta ronda. Espera la próxima.',
+  'fixed-cell': 'Esa casilla viene dada y no se cambia.',
+  'move-limit': 'Llegaste al máximo de jugadas de este intento.',
+  'too-soon': 'Espera unos segundos antes de otro intento.',
+};
+
+const TRIAL_REJECT_TEXT: Partial<Record<RejectReason, string>> = {
+  occupied: 'Ya pasaste por esa casilla.',
+  'game-over': 'Tu intento ya terminó.',
+  'game-in-progress': 'Alguien sigue jugando esta ronda. Esperen a que termine.',
 };
 
 const ERROR_TEXT: Partial<Record<ErrorReason, string>> = {
@@ -34,8 +48,13 @@ const ERROR_TEXT: Partial<Record<ErrorReason, string>> = {
   'rate-limited': 'Vas muy rápido. Espera un momento.',
 };
 
-const secondaryClass =
-  'min-h-11 rounded-xl border border-line bg-white px-4 font-semibold text-ink disabled:opacity-50';
+const GAMES: Record<GameId, { name: string; sub: string; dark: string; light: string; view: (ctx: ViewContext) => GameView }> = {
+  'knight-tour': { name: 'Salto del caballo', sub: 'Todos a la vez, cada uno con su reloj', dark: '#3f5f7f', light: '#e8e1d0', view: knightView },
+  'magic-square': { name: 'Cuadrado mágico', sub: 'Prueba individual con tiempo', dark: '#c8352a', light: '#f3d5cf', view: squareView },
+  'three-in-a-row': { name: 'Tres en línea', sub: 'Tablero de prueba de a dos', dark: '#1c1d21', light: '#e8e1d0', view: threeView },
+};
+
+const TICK_MS = 250;
 
 export function renderRoom(root: HTMLElement, code: string, exists: boolean): () => void {
   const name = savedName();
@@ -56,7 +75,10 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   const link = `${location.origin}/r/${code}`;
   let me = '';
   let state: PublicState | null = null;
+  let offset = 0;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
+  let view: { key: GameId | 'solo'; view: GameView } | null = null;
+  let pickerOpen = false;
 
   const statusPill = h('span', { class: 'rounded-full bg-sand px-3 py-1 text-sm font-semibold text-muted', role: 'status' });
   const qr = h('div', { class: 'hidden rounded-2xl bg-white p-3', 'aria-label': `Código QR de ${link}`, role: 'img' });
@@ -76,60 +98,85 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   });
 
   const playersTitle = h('span', { class: 'text-sm text-muted' });
-  const playerList = h('ul', { class: 'grid grid-cols-2 gap-2 sm:grid-cols-1 sm:gap-0' });
-  const turnLine = h('p', { class: 'min-h-7 text-lg font-semibold', 'aria-live': 'polite' });
-  const toastLine = h('p', { class: 'min-h-5 text-sm text-accent', role: 'alert' });
-  const cells = Array.from({ length: 9 }, (_, i) =>
-    h('button', {
-      type: 'button',
-      class:
-        'flex aspect-square items-center justify-center rounded-2xl bg-white font-display text-5xl font-bold shadow-sm disabled:cursor-default sm:text-6xl',
-      'aria-label': `Casilla ${i + 1}`,
-      onclick: () => connection.send({ t: 'move', move: { cell: i }, clientTime: Date.now() }) || toast('Sin conexión. Reintentando…'),
-    }),
+  const playerList = h('ul', { class: 'grid grid-cols-2 gap-2 lg:grid-cols-1 lg:gap-0' });
+  const toastLine = h('p', {
+    class: 'fixed inset-x-4 bottom-4 z-10 mx-auto max-w-md rounded-xl bg-ink px-4 py-3 text-center text-sm font-semibold text-white shadow-lg empty:hidden',
+    role: 'alert',
+  });
+
+  const pickerLine = h('p', { class: 'text-sm text-muted' });
+  const pickerToggle = h('button', { type: 'button', class: 'min-h-11 rounded-xl px-2 text-sm font-semibold text-accent underline' }, 'Cambiar de prueba');
+  pickerToggle.addEventListener('click', () => {
+    pickerOpen = !pickerOpen;
+    renderPicker();
+  });
+  const cards = GAME_IDS.map((game) => {
+    const info = GAMES[game];
+    const art = h(
+      'span',
+      { class: 'grid h-12 grid-cols-6 overflow-hidden rounded-xl sm:h-20', 'aria-hidden': 'true' },
+      Array.from({ length: 18 }, (_, i) => {
+        const square = h('span');
+        square.style.background = ((i % 6) + Math.floor(i / 6)) % 2 ? info.dark : info.light;
+        return square;
+      }),
+    );
+    const card = h(
+      'button',
+      { type: 'button', class: 'flex flex-col gap-2 rounded-2xl border border-line bg-white p-2.5 text-left disabled:cursor-default sm:gap-3 sm:p-4' },
+      art,
+      h('span', { class: 'flex flex-col' }, h('span', { class: 'font-display text-base leading-tight font-semibold sm:text-xl' }, info.name), h('span', { class: 'hidden text-sm text-muted sm:block' }, info.sub)),
+    );
+    card.addEventListener('click', () => {
+      pickerOpen = false;
+      connection.send({ t: 'pick', game });
+    });
+    return { game, card };
+  });
+  const cardGrid = h('div', { class: 'grid grid-cols-3 gap-2 sm:gap-3' }, cards.map((c) => c.card));
+  const picker = h(
+    'section',
+    { class: 'flex flex-col gap-3', 'aria-label': 'Prueba' },
+    h('div', { class: 'flex flex-wrap items-center justify-between gap-2' }, pickerLine, pickerToggle),
+    cardGrid,
   );
-  const seatButton = h('button', { type: 'button', class: secondaryClass });
-  const resetButton = h('button', { type: 'button', class: secondaryClass }, 'Nueva partida');
-  resetButton.addEventListener('click', () => connection.send({ t: 'reset' }));
-  const metaLine = h('p', { class: 'text-sm text-muted' });
+  const gameSlot = h('div');
+  const roomPanel = h(
+    'section',
+    { class: 'order-2 flex flex-col gap-4 lg:order-1 lg:w-80 lg:flex-none', 'aria-label': 'Sala' },
+    h(
+      'div',
+      { class: 'flex flex-col gap-3 rounded-3xl bg-ink p-5 text-white' },
+      h('p', { class: 'text-sm text-white/75' }, 'Código de la sala'),
+      h('p', { class: 'font-display text-6xl leading-none font-bold tracking-[0.08em]', 'data-testid': 'room-code' }, code),
+      h('p', { class: 'text-sm text-white/75' }, 'Quien abra el enlace o lea el QR entra directo desde su teléfono o su navegador.'),
+      h('div', { class: 'flex flex-wrap gap-2' }, copyButton, qrButton),
+      qr,
+    ),
+    h(
+      'div',
+      { class: 'flex flex-col gap-2' },
+      h('div', { class: 'flex items-baseline justify-between' }, h('h2', { class: 'font-display text-xl font-semibold' }, 'En la sala'), playersTitle),
+      playerList,
+    ),
+  );
 
   root.replaceChildren(
     header(statusPill),
     h(
       'main',
-      { class: 'mx-auto flex max-w-6xl flex-col gap-6 px-4 py-5 sm:flex-row sm:items-start sm:gap-8 sm:px-6 sm:py-8' },
-      h(
-        'section',
-        { class: 'flex flex-col gap-4 sm:w-96 sm:flex-none', 'aria-label': 'Sala' },
-        h(
-          'div',
-          { class: 'flex flex-col gap-3 rounded-3xl bg-ink p-5 text-white' },
-          h('p', { class: 'text-sm text-white/75' }, 'Código de la sala'),
-          h('p', { class: 'font-display text-6xl leading-none font-bold tracking-[0.08em] sm:text-7xl', 'data-testid': 'room-code' }, code),
-          h('p', { class: 'text-sm text-white/75' }, 'Quien abra el enlace o lea el QR entra directo desde su teléfono o su navegador.'),
-          h('div', { class: 'flex flex-wrap gap-2' }, copyButton, qrButton),
-          qr,
-        ),
-        h(
-          'div',
-          { class: 'flex flex-col gap-2' },
-          h('div', { class: 'flex items-baseline justify-between' }, h('h2', { class: 'font-display text-xl font-semibold' }, 'En la sala'), playersTitle),
-          playerList,
-        ),
-      ),
-      h(
-        'section',
-        { class: 'flex min-w-0 flex-1 flex-col gap-4', 'aria-label': 'Tablero de prueba' },
-        h('h1', { class: 'font-display text-3xl font-bold sm:text-4xl' }, 'Tablero de prueba'),
-        h('p', { class: 'text-muted' }, 'Tres en línea para probar la sala: dos se sientan y el resto mira. La sala valida cada jugada.'),
-        turnLine,
-        h('div', { class: 'grid w-full max-w-sm grid-cols-3 gap-2 rounded-3xl bg-board p-2 sm:max-w-md', role: 'group', 'aria-label': 'Tablero' }, cells),
-        toastLine,
-        h('div', { class: 'flex flex-wrap gap-2' }, seatButton, resetButton),
-        metaLine,
-      ),
+      { class: 'mx-auto flex max-w-7xl flex-col gap-6 px-4 py-5 lg:flex-row lg:items-start lg:gap-8 lg:px-6 lg:py-8' },
+      roomPanel,
+      toastLine,
+      h('section', { class: 'order-1 flex min-w-0 flex-1 flex-col gap-4 lg:order-2', 'aria-label': 'Juego' }, picker, gameSlot),
     ),
   );
+
+  const ctx: ViewContext = {
+    send: (message) => connection.send(message),
+    toast,
+    serverNow: () => Date.now() + offset,
+  };
 
   function toast(text: string): void {
     toastLine.textContent = text;
@@ -137,81 +184,80 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
     toastTimer = setTimeout(() => (toastLine.textContent = ''), 3500);
   }
 
-  function nameOf(id: string | null | undefined): string {
-    return state?.players.find((p) => p.id === id)?.name ?? 'Alguien';
+  function roundIdle(s: PublicState): boolean {
+    return s.trial ? s.trial.attempts.length === 0 : (s.board?.moves ?? 0) === 0;
+  }
+
+  function renderPicker(): void {
+    if (!state) return;
+    const solo = state.mode === 'solo';
+    const isHost = state.host === me;
+    const info = GAMES[state.game];
+    const open = isHost && (pickerOpen || roundIdle(state));
+    pickerLine.textContent = isHost
+      ? open
+        ? solo
+          ? 'Elige la prueba.'
+          : 'Elige la prueba: todos la ven en su pantalla al instante.'
+        : `Prueba: ${info.name}`
+      : `Prueba: ${info.name} · elige ${nameOf(state, state.host)}`;
+    pickerToggle.hidden = !isHost || roundIdle(state);
+    pickerToggle.textContent = pickerOpen ? 'Cerrar' : 'Cambiar de prueba';
+    cardGrid.hidden = !open;
+    cardGrid.classList.toggle('grid-cols-3', !solo);
+    cardGrid.classList.toggle('grid-cols-2', solo);
+    for (const { game, card } of cards) {
+      card.hidden = solo && game === 'three-in-a-row';
+      const current = game === state.game;
+      card.setAttribute('aria-pressed', String(current));
+      card.classList.toggle('border-accent', current);
+      card.classList.toggle('shadow-[inset_0_0_0_1px_#c8352a]', current);
+    }
+  }
+
+  function renderPlayers(s: PublicState): void {
+    const online = s.players.filter((p) => p.online).length;
+    playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
+    playerList.replaceChildren(
+      ...s.players.map((p, i) => {
+        const seat = s.game === 'three-in-a-row' ? s.seats.indexOf(p.id) : -1;
+        const tags = [p.id === me ? 'tú' : '', p.id === s.host ? 'a cargo' : '', seat >= 0 ? `juega con ${seat === 0 ? 'X' : 'O'}` : '', p.online ? '' : 'desconectado']
+          .filter(Boolean)
+          .join(' · ');
+        const avatar = h('span', { class: 'flex size-8 flex-none items-center justify-center rounded-full text-sm font-semibold text-white', 'aria-hidden': 'true' }, Array.from(p.name)[0]?.toUpperCase() ?? '?');
+        avatar.style.background = AVATAR_COLORS[i % AVATAR_COLORS.length] ?? '#5a5f6b';
+        return h(
+          'li',
+          { class: `flex items-center gap-3 rounded-xl bg-paper p-2 lg:rounded-none lg:border-b lg:border-sand lg:bg-transparent lg:px-0 ${p.online ? '' : 'opacity-55'}` },
+          avatar,
+          h('span', { class: 'min-w-0' }, h('span', { class: 'block truncate font-semibold' }, p.name), h('span', { class: 'block text-sm text-muted' }, tags || (s.game === 'three-in-a-row' ? 'mirando' : 'en la sala'))),
+        );
+      }),
+    );
   }
 
   function render(): void {
     if (!state) return;
-    const { players, seats, board } = state;
-    const mySeat = seats.indexOf(me);
-    const online = new Set(players.filter((p) => p.online).map((p) => p.id));
-    playersTitle.textContent = online.size === 1 ? '1 conectado' : `${online.size} conectados`;
-
-    playerList.replaceChildren(
-      ...players.map((p, i) => {
-        const seat = seats.indexOf(p.id);
-        const tags = [p.id === me ? 'tú' : '', seat >= 0 ? `juega con ${MARKS[seat]}` : '', p.online ? '' : 'desconectado']
-          .filter(Boolean)
-          .join(' · ');
-        const avatar = h('span', {
-          class: 'flex size-8 flex-none items-center justify-center rounded-full text-sm font-semibold text-white',
-          'aria-hidden': 'true',
-        }, Array.from(p.name)[0]?.toUpperCase() ?? '?');
-        avatar.style.background = AVATAR_COLORS[i % AVATAR_COLORS.length] ?? '#5a5f6b';
-        return h(
-          'li',
-          { class: `flex items-center gap-3 rounded-xl bg-paper p-2 sm:rounded-none sm:border-b sm:border-sand sm:bg-transparent sm:px-0 ${p.online ? '' : 'opacity-55'}` },
-          avatar,
-          h('span', { class: 'min-w-0' }, h('span', { class: 'block truncate font-semibold' }, p.name), h('span', { class: 'block text-sm text-muted' }, tags || 'mirando')),
-        );
-      }),
-    );
-
-    board.cells.forEach((mark: Mark | null, i) => {
-      const cell = cells[i];
-      if (!cell) return;
-      const winning = board.outcome?.kind === 'win' && board.outcome.line.includes(i);
-      cell.textContent = mark === null ? '' : MARKS[mark];
-      cell.className = `flex aspect-square items-center justify-center rounded-2xl font-display text-5xl font-bold shadow-sm disabled:cursor-default sm:text-6xl ${
-        winning ? 'bg-accent-soft' : 'bg-white'
-      } ${mark === null ? '' : MARK_COLORS[mark]}`;
-      cell.disabled = mark !== null || board.outcome !== null || mySeat !== board.turn || seats.includes(null);
-      cell.setAttribute('aria-label', `Casilla ${i + 1}${mark === null ? ', libre' : `, ${MARKS[mark]}`}`);
-    });
-
-    if (board.outcome?.kind === 'win') {
-      const winner = seats[board.outcome.seat];
-      turnLine.textContent = winner === me ? '¡Ganaste!' : `Ganó ${nameOf(winner)} con ${MARKS[board.outcome.seat]}`;
-    } else if (board.outcome?.kind === 'draw') {
-      turnLine.textContent = 'Empate';
-    } else if (seats.some((s) => s === null)) {
-      turnLine.textContent = 'Esperando jugadores para los dos asientos';
-    } else {
-      const current = seats[board.turn];
-      turnLine.textContent = current === me ? `Tu turno (${MARKS[board.turn]})` : `Turno de ${nameOf(current)} (${MARKS[board.turn]})`;
+    const solo = state.mode === 'solo';
+    const key = solo ? 'solo' : state.game;
+    if (view?.key !== key) {
+      view = { key, view: solo ? soloView(ctx) : GAMES[state.game].view(ctx) };
+      gameSlot.replaceChildren(view.view.el);
+      pickerOpen = false;
     }
-
-    seatButton.textContent = mySeat >= 0 ? 'Dejar el asiento' : 'Sentarme a jugar';
-    seatButton.disabled = mySeat < 0 && seats.every((owner) => owner !== null && online.has(owner));
-    resetButton.disabled = mySeat < 0 || (board.moves > 0 && board.outcome === null);
-    metaLine.textContent =
-      board.lastMoveAt === null
-        ? `Partida ${board.round}`
-        : `Partida ${board.round} · ${board.moves} jugadas · última a las ${new Date(board.lastMoveAt).toLocaleTimeString()} (hora de la sala)`;
+    roomPanel.hidden = solo;
+    picker.hidden = solo;
+    renderPicker();
+    renderPlayers(state);
+    view.view.render(state, me);
   }
 
-  seatButton.addEventListener('click', () => {
-    const seated = state?.seats.includes(me) ?? false;
-    connection.send({ t: seated ? 'stand' : 'sit' });
-  });
+  const ticker = setInterval(() => view?.view.tick?.(), TICK_MS);
 
   const connection = new RoomConnection(code, name, {
     status(status) {
       statusPill.textContent = STATUS_TEXT[status];
-      statusPill.className = `rounded-full px-3 py-1 text-sm font-semibold ${
-        status === 'live' ? 'bg-[#dcefe5] text-[#2f7a5a]' : 'bg-sand text-muted'
-      }`;
+      statusPill.className = `rounded-full px-3 py-1 text-sm font-semibold ${status === 'live' ? 'bg-[#dcefe5] text-[#2f7a5a]' : 'bg-sand text-muted'}`;
       if (status === 'gone') toast('Esta sala se cerró por inactividad.');
       if (status === 'full') toast('La sala está llena.');
     },
@@ -220,12 +266,14 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
         case 'welcome':
           me = message.you.id;
           state = message.state;
+          offset = message.state.now - Date.now();
           break;
         case 'state':
           state = message.state;
+          offset = message.state.now - Date.now();
           break;
         case 'rejected':
-          toast(REJECT_TEXT[message.reason]);
+          toast((state && isTrialGame(state.game) ? TRIAL_REJECT_TEXT[message.reason] : undefined) ?? REJECT_TEXT[message.reason]);
           break;
         case 'error':
           toast(ERROR_TEXT[message.reason] ?? 'La sala no entendió ese mensaje.');
@@ -237,6 +285,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   connection.start();
   return () => {
     clearTimeout(toastTimer);
+    clearInterval(ticker);
     connection.stop();
   };
 }
