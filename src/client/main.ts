@@ -19,7 +19,7 @@ async function route(): Promise<void> {
   cleanup();
   cleanup = () => {};
   const roomMatch = /^\/r\/([^/]+)\/?$/.exec(location.pathname);
-  const code = roomMatch?.[1] ? normalizeCode(decodeURIComponent(roomMatch[1])) : null;
+  const code = roomMatch?.[1] ? normalizeCode(roomMatch[1]) : null;
   if (code) {
     document.title = `Sala ${code} · Pawnguin`;
     if (!savedName()) {

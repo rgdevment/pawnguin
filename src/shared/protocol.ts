@@ -59,9 +59,10 @@ export type RejectReason =
   | 'occupied'
   | 'game-over'
   | 'bad-move'
-  | 'no-free-seat';
+  | 'no-free-seat'
+  | 'waiting-for-players';
 
-export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full';
+export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
 export type ServerMessage =
   | { t: 'welcome'; you: { id: string; name: string }; token: string; state: PublicState }

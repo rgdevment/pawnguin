@@ -1,5 +1,5 @@
 import { renderSVG } from 'uqr';
-import type { Mark, PublicState, RejectReason, ServerMessage } from '../shared/protocol';
+import type { ErrorReason, Mark, PublicState, RejectReason, ServerMessage } from '../shared/protocol';
 import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
@@ -23,6 +23,12 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'game-over': 'La partida terminó. Empieza otra.',
   'bad-move': 'Esa jugada no vale.',
   'no-free-seat': 'Los dos asientos están ocupados.',
+  'waiting-for-players': 'Esperen a que se sienten los dos jugadores.',
+};
+
+const ERROR_TEXT: Partial<Record<ErrorReason, string>> = {
+  'room-full': 'La sala está llena.',
+  'rate-limited': 'Vas muy rápido. Espera un momento.',
 };
 
 const secondaryClass =
@@ -59,7 +65,8 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   });
   const copyButton = h('button', { type: 'button', class: 'min-h-11 rounded-xl bg-white px-4 font-semibold text-ink' }, 'Copiar enlace');
   copyButton.addEventListener('click', () => {
-    void navigator.clipboard?.writeText(link).then(
+    if (!navigator.clipboard) return toast(link);
+    navigator.clipboard.writeText(link).then(
       () => toast('Enlace copiado.'),
       () => toast(link),
     );
@@ -166,7 +173,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
       cell.className = `flex aspect-square items-center justify-center rounded-2xl font-display text-5xl font-bold shadow-sm disabled:cursor-default sm:text-6xl ${
         winning ? 'bg-accent-soft' : 'bg-white'
       } ${mark === null ? '' : MARK_COLORS[mark]}`;
-      cell.disabled = mark !== null || board.outcome !== null || mySeat !== board.turn;
+      cell.disabled = mark !== null || board.outcome !== null || mySeat !== board.turn || seats.includes(null);
       cell.setAttribute('aria-label', `Casilla ${i + 1}${mark === null ? ', libre' : `, ${MARKS[mark]}`}`);
     });
 
@@ -217,7 +224,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
           toast(REJECT_TEXT[message.reason]);
           break;
         case 'error':
-          toast(message.reason === 'room-full' ? 'La sala está llena.' : 'La sala no entendió ese mensaje.');
+          toast(ERROR_TEXT[message.reason] ?? 'La sala no entendió ese mensaje.');
           break;
       }
       render();

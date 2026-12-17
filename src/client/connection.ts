@@ -18,12 +18,13 @@ export class RoomConnection {
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private pingTimer: ReturnType<typeof setInterval> | undefined;
   private readonly onVisible = () => {
-    if (document.visibilityState === 'visible' && !this.isOpen()) this.reconnectNow();
+    const state = this.ws?.readyState;
+    if (document.visibilityState === 'visible' && (state === undefined || state >= WebSocket.CLOSING)) this.reconnectNow();
   };
 
   constructor(
     private readonly code: string,
-    private name: string,
+    private readonly name: string,
     private readonly events: ConnectionEvents,
   ) {}
 
@@ -47,11 +48,6 @@ export class RoomConnection {
     if (!this.isOpen()) return false;
     this.ws?.send(JSON.stringify(message));
     return true;
-  }
-
-  rename(name: string): void {
-    this.name = name;
-    this.send({ t: 'hello', name });
   }
 
   private isOpen(): boolean {

@@ -48,10 +48,18 @@ interface PlayerRow extends Record<string, SqlStorageValue> {
 const IDLE_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_PLAYERS = 64;
 const MAX_SOCKETS = 64;
+const BURST_MESSAGES = 20;
+const MESSAGES_PER_SECOND = 5;
 const encoder = new TextEncoder();
+
+interface Bucket {
+  tokens: number;
+  at: number;
+}
 
 export class Room extends DurableObject<Env & AnticheatEnv> {
   private queue: Promise<void> = Promise.resolve();
+  private readonly buckets = new WeakMap<WebSocket, Bucket>();
 
   constructor(ctx: DurableObjectState, env: Env & AnticheatEnv) {
     super(ctx, env);
@@ -113,6 +121,10 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
+    if (!this.allow(ws)) {
+      this.fail(ws, 'rate-limited');
+      return Promise.resolve();
+    }
     return this.enqueue(() => this.handle(ws, message));
   }
 
@@ -135,6 +147,17 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       return;
     }
     await this.ctx.storage.deleteAll();
+  }
+
+  private allow(ws: WebSocket): boolean {
+    const now = Date.now();
+    const bucket = this.buckets.get(ws) ?? { tokens: BURST_MESSAGES, at: now };
+    bucket.tokens = Math.min(BURST_MESSAGES, bucket.tokens + ((now - bucket.at) / 1000) * MESSAGES_PER_SECOND);
+    bucket.at = now;
+    this.buckets.set(ws, bucket);
+    if (bucket.tokens < 1) return false;
+    bucket.tokens -= 1;
+    return true;
   }
 
   private enqueue(task: () => Promise<void> | void): Promise<void> {
@@ -180,8 +203,8 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     if (player) {
       sql.exec('UPDATE players SET name = ? WHERE id = ?', name, player.id);
     } else {
-      const count = sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM players').one().n;
-      if (count >= MAX_PLAYERS) return this.fail(ws, 'room-full');
+      if (this.playerCount() >= MAX_PLAYERS) this.pruneAbsentPlayers();
+      if (this.playerCount() >= MAX_PLAYERS) return this.fail(ws, 'room-full');
       token = randomToken();
       player = { id: randomId(), name };
       sql.exec(
@@ -208,7 +231,8 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     }
     if (action === 'sit') {
       if (seat >= 0) return this.broadcast();
-      const free = seats.indexOf(null);
+      const online = this.onlinePlayers();
+      const free = seats.findIndex((owner) => owner === null || !online.has(owner));
       if (free < 0) return this.reject(ws, 'no-free-seat');
       seats[free] = playerId;
       kv.put('seats', seats);
@@ -233,6 +257,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
 
     let rules: RulesVerdict;
     if (seat < 0) rules = { ok: false, reason: 'not-seated' };
+    else if (this.seats().includes(null)) rules = { ok: false, reason: 'waiting-for-players' };
     else if (!move) rules = { ok: false, reason: 'bad-move' };
     else rules = applyMove(game.board, seat, move);
 
@@ -267,12 +292,13 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       .toArray();
     const byPlayer = Map.groupBy(rows, (row) => row.player_id);
     const outcome = game.board.outcome;
+    const winner = outcome?.kind === 'win' ? rows.at(-1)?.player_id : undefined;
 
     await Promise.all(
       Array.from(byPlayer, async ([playerId, playerMoves]) => {
         const attemptId = `${meta.id}.${game.round}.${playerId}`;
         const timeMs = (playerMoves.at(-1)?.at ?? game.startedAt) - game.startedAt;
-        const won = outcome?.kind === 'win' ? playerMoves.some((m) => m.seat === outcome.seat) : undefined;
+        const won = outcome?.kind === 'win' ? playerId === winner : undefined;
         const moves = playerMoves.map((m): AnticheatMove => {
           const entry: AnticheatMove = { move: JSON.parse(m.payload) as unknown, serverTime: m.at };
           if (m.client_time !== null) entry.clientTime = m.client_time;
@@ -303,14 +329,31 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     );
   }
 
-  private publicState(): PublicState {
-    const meta = this.meta();
-    const game = this.game();
-    const online = new Set(
+  private onlinePlayers(): Set<string> {
+    return new Set(
       this.openSockets()
         .map((ws) => (ws.deserializeAttachment() as SocketTag | null)?.playerId)
         .filter((id): id is string => typeof id === 'string'),
     );
+  }
+
+  private playerCount(): number {
+    return this.ctx.storage.sql.exec<{ n: number }>('SELECT COUNT(*) AS n FROM players').one().n;
+  }
+
+  private pruneAbsentPlayers(): void {
+    const keep = new Set([...this.onlinePlayers(), ...this.seats().filter((id): id is string => id !== null)]);
+    const absent = this.ctx.storage.sql
+      .exec<{ id: string }>('SELECT id FROM players')
+      .toArray()
+      .filter((p) => !keep.has(p.id));
+    for (const { id } of absent) this.ctx.storage.sql.exec('DELETE FROM players WHERE id = ?', id);
+  }
+
+  private publicState(): PublicState {
+    const meta = this.meta();
+    const game = this.game();
+    const online = this.onlinePlayers();
     const players = this.ctx.storage.sql
       .exec<PlayerRow>('SELECT id, name FROM players ORDER BY joined_at, id')
       .toArray()
