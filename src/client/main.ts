@@ -1,4 +1,5 @@
 import { normalizeCode } from '../shared/protocol';
+import { currentHandle } from './account';
 import { roomExists } from './connection';
 import { renderAccount } from './account-page';
 import { renderHome } from './home';
@@ -65,5 +66,6 @@ function renderExtraPage(): boolean {
   return false;
 }
 
+void currentHandle();
 window.addEventListener('popstate', () => void route());
 void route();

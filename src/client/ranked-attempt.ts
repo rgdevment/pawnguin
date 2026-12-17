@@ -5,6 +5,8 @@ import type { MyBoardRecords } from './ranking-page';
 import { mountTurnstile, type TurnstileWidget } from './turnstile';
 import { GAME_LABELS, boardSize, formatMark, ordinal, primaryClass } from './ui';
 
+const snapshots = new Map<BoardKey, MyBoardRecords | null>();
+
 export type TicketOutcome = { ticket: string; before: MyBoardRecords | null } | { error: 'no-account' | 'not-configured' | 'cancelled' | 'failed' };
 
 const SHIELD_ICON =
@@ -90,8 +92,9 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
       api<{ ticket: string }>('/api/ranked/ticket', { method: 'POST', body: { game, turnstile, signals: clientSignals(click) } }),
       api<MyBoardRecords>(`/api/records/${board}/me`),
     ]);
-    if (res.ok) return { ticket: res.body.ticket, before: before.ok ? before.body : null };
-    return { error: res.status === 401 ? 'no-account' : 'failed' };
+    if (!res.ok) return { error: res.status === 401 ? 'no-account' : 'failed' };
+    snapshots.set(board, before.ok ? before.body : null);
+    return { ticket: res.body.ticket, before: before.ok ? before.body : null };
   } catch {
     return { error: 'failed' };
   } finally {
@@ -123,7 +126,7 @@ export async function rankedStatus(board: BoardKey, before: MyBoardRecords | nul
   return { kind: 'unchanged', mark: last?.public ?? null };
 }
 
-export function rankedStatusBox(board: BoardKey, before: MyBoardRecords | null): HTMLElement {
+export function rankedStatusBox(board: BoardKey, before: MyBoardRecords | null = snapshots.get(board) ?? null): HTMLElement {
   const title = h('p', { class: 'font-bold' }, 'Validando…');
   const text = h('p', { class: 'text-sm' }, 'Revisamos tu intento antes de publicarlo.');
   const spinner = h('span', { class: 'size-[22px] shrink-0 animate-spin rounded-full border-[3px] border-muted border-t-white motion-reduce:animate-none' });

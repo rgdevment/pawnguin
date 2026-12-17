@@ -33,22 +33,36 @@ export function rankedConfig(): Promise<RankedConfig | null> {
   return config;
 }
 
+let knownHandle: string | null = null;
+
 export async function currentHandle(): Promise<string | null> {
   const res = await api<{ handle: string | null }>('/api/accounts/me');
-  return res.ok ? res.body.handle : null;
+  knownHandle = res.ok ? res.body.handle : null;
+  return knownHandle;
 }
 
-export function createAccount(handle: string, turnstile: string, claimLocal: boolean) {
-  return api<{ handle: string; recoveryCode: string; claimed: BoardKey[] }>('/api/accounts', {
+/** The handle from the last `currentHandle()` call, for screens that must decide without waiting. */
+export function cachedHandle(): string | null {
+  return knownHandle;
+}
+
+export async function createAccount(handle: string, turnstile: string, claimLocal: boolean) {
+  const res = await api<{ handle: string; recoveryCode: string; claimed: BoardKey[] }>('/api/accounts', {
     method: 'POST',
     body: { handle, turnstile, ...(claimLocal ? { marks: marksToClaim() } : {}) },
   });
+  if (res.ok) knownHandle = res.body.handle;
+  return res;
 }
 
-export function recoverAccount(handle: string, code: string) {
-  return api<{ handle: string }>('/api/accounts/recover', { method: 'POST', body: { handle, code } });
+export async function recoverAccount(handle: string, code: string) {
+  const res = await api<{ handle: string }>('/api/accounts/recover', { method: 'POST', body: { handle, code } });
+  if (res.ok) knownHandle = res.body.handle;
+  return res;
 }
 
-export function logout() {
-  return api<{ handle: null }>('/api/accounts/logout', { method: 'POST', body: {} });
+export async function logout() {
+  const res = await api<{ handle: null }>('/api/accounts/logout', { method: 'POST', body: {} });
+  if (res.ok) knownHandle = null;
+  return res;
 }
