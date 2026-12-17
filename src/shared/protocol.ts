@@ -1,3 +1,7 @@
+import { KNIGHT_TOUR_ID } from './games/knight-tour';
+import { MAGIC_SQUARE_ID } from './games/magic-square';
+import type { TrialBoard, TrialGameId } from './games/trials';
+
 export const MAX_MESSAGE_BYTES = 2048;
 export const MAX_NAME_LENGTH = 24;
 
@@ -21,12 +25,19 @@ export function cleanName(input: unknown): string | null {
   return Array.from(name).slice(0, MAX_NAME_LENGTH).join('');
 }
 
+export const THREE_IN_A_ROW_ID = 'three-in-a-row';
+export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId;
+export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, THREE_IN_A_ROW_ID];
+
 export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
   | { t: 'stand' }
   | { t: 'move'; move: unknown; clientTime?: number }
-  | { t: 'reset' };
+  | { t: 'reset' }
+  | { t: 'pick'; game: GameId }
+  | { t: 'start' }
+  | { t: 'quit' };
 
 export type Mark = 0 | 1;
 export type Outcome = { kind: 'win'; seat: Mark; line: readonly number[] } | { kind: 'draw' };
@@ -46,11 +57,35 @@ export interface PublicBoard {
   lastMoveAt: number | null;
 }
 
+export type AttemptStatus = 'playing' | 'won' | 'stuck' | 'quit';
+
+export interface PublicAttempt {
+  playerId: string;
+  status: AttemptStatus;
+  startedAt: number;
+  timeMs: number | null;
+  done: number;
+  total: number;
+  voided: boolean;
+}
+
+export interface PublicTrial {
+  game: TrialGameId;
+  round: number;
+  size: number;
+  attempts: PublicAttempt[];
+  mine: TrialBoard | null;
+}
+
 export interface PublicState {
   code: string;
+  now: number;
+  host: string | null;
+  game: GameId;
   players: PublicPlayer[];
   seats: (string | null)[];
-  board: PublicBoard;
+  board: PublicBoard | null;
+  trial: PublicTrial | null;
 }
 
 export type RejectReason =
@@ -62,7 +97,12 @@ export type RejectReason =
   | 'no-free-seat'
   | 'waiting-for-players'
   | 'seat-held'
-  | 'game-in-progress';
+  | 'game-in-progress'
+  | 'not-host'
+  | 'no-attempt'
+  | 'already-played'
+  | 'fixed-cell'
+  | 'move-limit';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
@@ -93,7 +133,13 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'sit':
     case 'stand':
     case 'reset':
+    case 'start':
+    case 'quit':
       return { t: msg['t'] };
+    case 'pick': {
+      const game = msg['game'];
+      return GAME_IDS.includes(game as GameId) ? { t: 'pick', game: game as GameId } : null;
+    }
     case 'move': {
       const clientTime = msg['clientTime'];
       if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) {
