@@ -13,6 +13,7 @@ const STATUS_TEXT: Record<ConnectionStatus, string> = {
   live: 'En vivo',
   reconnecting: 'Reconectando…',
   gone: 'Sala cerrada',
+  full: 'Sala llena',
   closed: 'Desconectado',
 };
 
@@ -24,6 +25,8 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'bad-move': 'Esa jugada no vale.',
   'no-free-seat': 'Los dos asientos están ocupados.',
   'waiting-for-players': 'Esperen a que se sienten los dos jugadores.',
+  'seat-held': 'Ese asiento se guarda unos segundos por si su dueño vuelve.',
+  'game-in-progress': 'Terminen la partida antes de empezar otra.',
 };
 
 const ERROR_TEXT: Partial<Record<ErrorReason, string>> = {
@@ -191,7 +194,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
 
     seatButton.textContent = mySeat >= 0 ? 'Dejar el asiento' : 'Sentarme a jugar';
     seatButton.disabled = mySeat < 0 && seats.every((owner) => owner !== null && online.has(owner));
-    resetButton.disabled = mySeat < 0;
+    resetButton.disabled = mySeat < 0 || (board.moves > 0 && board.outcome === null);
     metaLine.textContent =
       board.lastMoveAt === null
         ? `Partida ${board.round}`
@@ -210,6 +213,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
         status === 'live' ? 'bg-[#dcefe5] text-[#2f7a5a]' : 'bg-sand text-muted'
       }`;
       if (status === 'gone') toast('Esta sala se cerró por inactividad.');
+      if (status === 'full') toast('La sala está llena.');
     },
     message(message: ServerMessage) {
       switch (message.t) {

@@ -4,6 +4,7 @@
   "main": "src/server/index.ts",
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
+  "vars": { "SEAT_GRACE_MS": "30000" },
   "build": {
     "command": "npm run build"
   },

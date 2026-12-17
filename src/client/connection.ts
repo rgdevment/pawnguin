@@ -1,7 +1,7 @@
 import type { ClientMessage, ServerMessage } from '../shared/protocol';
 import { saveToken, savedToken } from './storage';
 
-export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'gone' | 'closed';
+export type ConnectionStatus = 'connecting' | 'live' | 'reconnecting' | 'gone' | 'full' | 'closed';
 
 export interface ConnectionEvents {
   status(status: ConnectionStatus): void;
@@ -9,6 +9,7 @@ export interface ConnectionEvents {
 }
 
 const PING_MS = 25_000;
+const CLOSE_ROOM_FULL = 4403;
 const MAX_BACKOFF_MS = 8_000;
 
 export class RoomConnection {
@@ -84,10 +85,15 @@ export class RoomConnection {
       this.events.message(message);
     });
 
-    ws.addEventListener('close', () => {
+    ws.addEventListener('close', (event) => {
       if (this.ws !== ws) return;
       clearInterval(this.pingTimer);
       if (this.stopped) return;
+      if (event.code === CLOSE_ROOM_FULL) {
+        this.stopped = true;
+        this.events.status('full');
+        return;
+      }
       this.events.status('reconnecting');
       const delay = Math.min(MAX_BACKOFF_MS, 500 * 2 ** this.attempts);
       this.attempts++;

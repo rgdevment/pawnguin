@@ -46,6 +46,9 @@ interface PlayerRow extends Record<string, SqlStorageValue> {
 }
 
 const IDLE_TTL_MS = 24 * 60 * 60 * 1000;
+const ALARM_SLACK_MS = 60 * 60 * 1000;
+const DEFAULT_SEAT_GRACE_MS = 30_000;
+const CLOSE_ROOM_FULL = 4403;
 const MAX_PLAYERS = 64;
 const MAX_SOCKETS = 64;
 const BURST_MESSAGES = 20;
@@ -53,6 +56,7 @@ const MESSAGES_PER_SECOND = 5;
 const encoder = new TextEncoder();
 
 interface Bucket {
+  warned: boolean;
   tokens: number;
   at: number;
 }
@@ -60,6 +64,7 @@ interface Bucket {
 export class Room extends DurableObject<Env & AnticheatEnv> {
   private queue: Promise<void> = Promise.resolve();
   private readonly buckets = new WeakMap<WebSocket, Bucket>();
+  private alarmAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env & AnticheatEnv) {
     super(ctx, env);
@@ -112,19 +117,17 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   override async fetch(request: Request): Promise<Response> {
     if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
     if (!this.meta()) return new Response('Room not found', { status: 404 });
-    if (this.openSockets().length >= MAX_SOCKETS) return new Response('Room full', { status: 503 });
+    const full = this.openSockets().length >= MAX_SOCKETS;
 
     const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
     this.ctx.acceptWebSocket(server);
+    if (full) this.refuseFull(server);
     await this.touch();
     return new Response(null, { status: 101, webSocket: client });
   }
 
   override webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (!this.allow(ws)) {
-      this.fail(ws, 'rate-limited');
-      return Promise.resolve();
-    }
+    if (!this.allow(ws)) return Promise.resolve();
     return this.enqueue(() => this.handle(ws, message));
   }
 
@@ -134,7 +137,11 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     } catch {
       // Already closed.
     }
-    return this.enqueue(() => this.broadcast());
+    const tag = ws.deserializeAttachment() as SocketTag | null;
+    return this.enqueue(() => {
+      if (tag) this.markAway(tag.playerId);
+      this.broadcast();
+    });
   }
 
   override webSocketError(): Promise<void> {
@@ -151,12 +158,17 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
 
   private allow(ws: WebSocket): boolean {
     const now = Date.now();
-    const bucket = this.buckets.get(ws) ?? { tokens: BURST_MESSAGES, at: now };
+    const bucket = this.buckets.get(ws) ?? { warned: false, tokens: BURST_MESSAGES, at: now };
     bucket.tokens = Math.min(BURST_MESSAGES, bucket.tokens + ((now - bucket.at) / 1000) * MESSAGES_PER_SECOND);
     bucket.at = now;
     this.buckets.set(ws, bucket);
-    if (bucket.tokens < 1) return false;
+    if (bucket.tokens < 1) {
+      if (!bucket.warned) this.fail(ws, 'rate-limited');
+      bucket.warned = true;
+      return false;
+    }
     bucket.tokens -= 1;
+    bucket.warned = false;
     return true;
   }
 
@@ -204,7 +216,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       sql.exec('UPDATE players SET name = ? WHERE id = ?', name, player.id);
     } else {
       if (this.playerCount() >= MAX_PLAYERS) this.pruneAbsentPlayers();
-      if (this.playerCount() >= MAX_PLAYERS) return this.fail(ws, 'room-full');
+      if (this.playerCount() >= MAX_PLAYERS) return this.refuseFull(ws);
       token = randomToken();
       player = { id: randomId(), name };
       sql.exec(
@@ -217,6 +229,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     }
 
     ws.serializeAttachment({ playerId: player.id } satisfies SocketTag);
+    this.clearAway(player.id);
     this.send(ws, { t: 'welcome', you: { id: player.id, name }, token: current ? '' : (token ?? ''), state: this.publicState() });
     this.broadcast(ws);
   }
@@ -231,6 +244,8 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       const online = this.onlinePlayers();
       const free = seats.findIndex((owner) => owner === null || !online.has(owner));
       if (free < 0) return this.reject(ws, 'no-free-seat');
+      const owner = seats[free];
+      if (owner && !this.awayLongEnough(owner)) return this.reject(ws, 'seat-held');
       seats[free] = playerId;
       kv.put('seats', seats);
       const game = this.game();
@@ -241,7 +256,9 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       kv.put('seats', seats);
     } else {
       if (seat < 0) return this.reject(ws, 'not-seated');
-      kv.put<GameRecord>('game', newGame(this.game().round + 1));
+      const game = this.game();
+      if (game.moves > 0 && !game.board.outcome) return this.reject(ws, 'game-in-progress');
+      kv.put<GameRecord>('game', newGame(game.round + 1));
     }
     this.broadcast();
   }
@@ -270,7 +287,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       seat,
       GAME_ID,
       game.round,
-      JSON.stringify(rawMove ?? null),
+      JSON.stringify(rules.ok ? move : (rawMove ?? null)),
       rules.ok ? 1 : 0,
       rules.ok ? null : rules.reason,
     );
@@ -415,8 +432,31 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     return this.ctx.storage.sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM moves').one().seq ?? 0;
   }
 
+  private refuseFull(ws: WebSocket): void {
+    this.fail(ws, 'room-full');
+    ws.close(CLOSE_ROOM_FULL, 'Room full');
+  }
+
+  private markAway(playerId: string): void {
+    if (this.onlinePlayers().has(playerId) || !this.seats().includes(playerId)) return;
+    this.ctx.storage.kv.put(`away:${playerId}`, Date.now());
+  }
+
+  private clearAway(playerId: string): void {
+    this.ctx.storage.kv.delete(`away:${playerId}`);
+  }
+
+  private awayLongEnough(playerId: string): boolean {
+    const since = this.ctx.storage.kv.get<number>(`away:${playerId}`);
+    const grace = Number(this.env.SEAT_GRACE_MS ?? DEFAULT_SEAT_GRACE_MS);
+    return since === undefined || Date.now() - since >= grace;
+  }
+
   private async touch(): Promise<void> {
-    await this.ctx.storage.setAlarm(Date.now() + IDLE_TTL_MS);
+    const now = Date.now();
+    if (now + IDLE_TTL_MS - this.alarmAt < ALARM_SLACK_MS) return;
+    this.alarmAt = now + IDLE_TTL_MS;
+    await this.ctx.storage.setAlarm(this.alarmAt);
   }
 }
 

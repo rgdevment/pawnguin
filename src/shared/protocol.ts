@@ -60,7 +60,9 @@ export type RejectReason =
   | 'game-over'
   | 'bad-move'
   | 'no-free-seat'
-  | 'waiting-for-players';
+  | 'waiting-for-players'
+  | 'seat-held'
+  | 'game-in-progress';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 

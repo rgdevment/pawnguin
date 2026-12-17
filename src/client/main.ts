@@ -23,8 +23,8 @@ async function route(): Promise<void> {
   if (code) {
     document.title = `Sala ${code} · Pawnguin`;
     if (!savedName()) {
-      go(`/?code=${code}`);
-      return;
+      history.replaceState(null, '', `/?code=${code}`);
+      return route();
     }
     const exists = await roomExists(code);
     if (current === navigation) cleanup = renderRoom(root, code, exists);
