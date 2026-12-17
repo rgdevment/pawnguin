@@ -388,3 +388,83 @@ describe('admin and debug routes', () => {
     expect((await api.post('/api/records/knight-tour-8', {})).status).toBe(405);
   });
 });
+
+async function seedBoard(size: number, count: number) {
+  const players = [];
+  for (let i = 0; i < count; i++) {
+    const p = await player();
+    await api.finish({ ticket: p.ticket, seed: `${size}:a1`, result: { won: true, timeMs: 1000 * (i + 1) } });
+    players.push(p);
+  }
+  return players;
+}
+
+type MineRank = { rank: number | null; pendingAt: number | null; inReview: boolean };
+const mineRank = async (board: string, cookie: string) => (await api.get(`/api/records/${board}/me`, { Cookie: cookie })).json() as Promise<MineRank>;
+
+describe('top 10, rank and pendingAt', () => {
+  it('the ranking returns exactly the best 10 in order and /me gives the rank beyond the top', async () => {
+    const players = await seedBoard(7, 12);
+    const entries = await api.ranking('knight-tour-7');
+    expect(entries).toHaveLength(10);
+    expect(entries.map((e) => e.handle)).toEqual(players.slice(0, 10).map((p) => p.handle));
+    expect(entries.map((e) => e.rank)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    expect((await mineRank('knight-tour-7', players[0]!.cookie)).rank).toBe(1);
+    expect((await mineRank('knight-tour-7', players[11]!.cookie)).rank).toBe(12);
+  });
+
+  it('/me/records lists the 5 ranked boards with the same fields as /me', async () => {
+    const players = await seedBoard(5, 3);
+    const target = players[2]!;
+    const res = await api.get('/api/accounts/me/records', { Cookie: target.cookie });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { handle: string; boards: ({ board: string; rank: number | null; pendingAt: number | null; inReview: boolean; personal: unknown; public: unknown })[] };
+    expect(body.handle).toBe(target.handle);
+    expect(body.boards.map((b) => b.board)).toEqual(['knight-tour-5', 'knight-tour-6', 'knight-tour-7', 'knight-tour-8', 'magic-square-3']);
+    const five = body.boards[0]!;
+    expect(five.rank).toBe(3);
+    expect(five.personal).toMatchObject({ timeMs: 3000 });
+    expect(five.public).toMatchObject({ timeMs: 3000, state: 'ok' });
+    expect(five.inReview).toBe(false);
+    expect(five.pendingAt).toBeNull();
+    for (const b of body.boards.slice(1)) expect(b).toMatchObject({ rank: null, personal: null, public: null, pendingAt: null, inReview: false });
+  });
+
+  it('/me/records is 401 without a cookie', async () => {
+    expect((await api.get('/api/accounts/me/records')).status).toBe(401);
+  });
+
+  it('rank is null and pendingAt is set for a suspect attempt awaiting review', async () => {
+    const p = await player();
+    const at = Date.now();
+    await api.finish({ ticket: p.ticket, verdict: 'suspect', seed: '6:a1', startedAt: at, result: { won: true, timeMs: 500 } });
+    const mine = await mineRank('knight-tour-6', p.cookie);
+    expect(mine.rank).toBeNull();
+    expect(mine.inReview).toBe(true);
+    expect(typeof mine.pendingAt).toBe('number');
+    const all = (await (await api.get('/api/accounts/me/records', { Cookie: p.cookie })).json()) as { boards: { board: string; pendingAt: number | null }[] };
+    expect(all.boards.find((b) => b.board === 'knight-tour-6')!.pendingAt).toBe(mine.pendingAt);
+    await api.decide('knight-tour-6', p.handle, 'pending', true);
+    const after = await mineRank('knight-tour-6', p.cookie);
+    expect(after.pendingAt).toBeNull();
+    expect(after.rank).toBe(1);
+  });
+
+  it('a reported record leaves the standings: its owner has no rank and those below move up', async () => {
+    const [first, second, third] = [await player(), await player(), await player()];
+    const reporter = await api.newAccount(uniqueId('q'));
+    for (const [p, timeMs] of [[first, 10], [second, 20], [third, 30]] as const) {
+      await api.finish({ ticket: p.ticket, seed: '7:a1', result: { won: true, timeMs } });
+    }
+    expect((await mineRank('knight-tour-7', second.cookie)).rank).toBe(2);
+    expect((await mineRank('knight-tour-7', third.cookie)).rank).toBe(3);
+    expect(await (await api.report('knight-tour-7', reporter.cookie, second.handle)).res.json()).toEqual({ hidden: true });
+    const hidden = await mineRank('knight-tour-7', second.cookie);
+    expect(hidden.rank).toBeNull();
+    expect(hidden.inReview).toBe(true);
+    expect((await mineRank('knight-tour-7', first.cookie)).rank).toBe(1);
+    expect((await mineRank('knight-tour-7', third.cookie)).rank).toBe(2);
+    const top = await api.ranking('knight-tour-7');
+    expect(top.slice(0, 2).map((e) => e.handle)).toEqual([first.handle, third.handle]);
+  });
+});

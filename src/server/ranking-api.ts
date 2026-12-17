@@ -24,6 +24,7 @@ interface Route {
 
 const routes: Route[] = [
   { method: 'GET', pattern: /^\/api\/accounts\/me$/, handler: me },
+  { method: 'GET', pattern: /^\/api\/accounts\/me\/records$/, handler: allMyRecords, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts$/, handler: createAccount, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts\/recover$/, handler: recover, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts\/logout$/, handler: logout },
@@ -156,6 +157,13 @@ async function myRecords(request: Request, env: RankingEnv, [board]: string[]): 
   const handle = await sessionHandle(request, env.ACCOUNT_SECRET);
   if (!handle) return json({ error: 'no-account' }, 401);
   return json(await env.LEADERBOARDS.getByName(board).mine(handle));
+}
+
+async function allMyRecords(request: Request, env: RankingEnv): Promise<Response> {
+  const handle = await sessionHandle(request, env.ACCOUNT_SECRET);
+  if (!handle) return json({ error: 'no-account' }, 401);
+  const boards = await Promise.all(RANKED_BOARDS.map(async (board) => ({ board, ...(await env.LEADERBOARDS.getByName(board).mine(handle)) })));
+  return json({ handle, boards });
 }
 
 async function report(request: Request, env: RankingEnv, [board]: string[]): Promise<Response> {

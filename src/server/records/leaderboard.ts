@@ -29,7 +29,9 @@ export interface RankingEntry extends Mark {
 export interface MyRecords {
   personal: StoredMark | null;
   public: (StoredMark & { state: PublicState }) | null;
+  rank: number | null;
   inReview: boolean;
+  pendingAt: number | null;
 }
 
 export interface ReviewItem {
@@ -64,7 +66,7 @@ interface Best {
   lastTicket: TicketUse | null;
 }
 
-const TOP_LIMIT = 50;
+const TOP_LIMIT = 10;
 const VISIBLE: readonly PublicState[] = ['ok', 'approved'];
 const NONCE_TTL_MS = 30 * 60 * 1000;
 
@@ -118,13 +120,16 @@ export class Leaderboard extends DurableObject {
   }
 
   ranking(): RankingEntry[] {
+    return this.standings().slice(0, TOP_LIMIT);
+  }
+
+  private standings(): RankingEntry[] {
     if (!this.top) {
       const rows = this.db.all<BestRow>("SELECT * FROM bests WHERE pub_state IN ('ok', 'approved')");
       this.top = rows
         .map(toBest)
         .flatMap((b) => (b.public && VISIBLE.includes(b.public.state) ? [{ handle: b.handle, ...b.public }] : []))
         .sort((a, b) => compareMarks(a, b) || a.at - b.at)
-        .slice(0, TOP_LIMIT)
         .map((entry, i) => ({ rank: i + 1, handle: entry.handle, won: entry.won, score: entry.score, timeMs: entry.timeMs, at: entry.at }));
     }
     return this.top;
@@ -132,7 +137,14 @@ export class Leaderboard extends DurableObject {
 
   mine(handle: string): MyRecords {
     const best = this.load(handle);
-    return { personal: best.personal, public: best.public, inReview: best.pending !== null || best.public?.state === 'reported' };
+    const rank = this.standings().find((entry) => entry.handle === handle)?.rank ?? null;
+    return {
+      personal: best.personal,
+      public: best.public,
+      rank,
+      inReview: best.pending !== null || best.public?.state === 'reported',
+      pendingAt: best.pending?.at ?? null,
+    };
   }
 
   report(handle: string): Written<boolean> {
