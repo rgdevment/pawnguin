@@ -30,7 +30,7 @@ export function makePersistDir(): string {
 export async function startTestWorker(
   persist: string,
   config = 'wrangler.jsonc', registry = join(persist, 'registry'),
-  options: { productionLimits?: boolean } = {},
+  options: { productionLimits?: boolean; seatGraceMs?: number } = {},
 ): Promise<TestWorker> {
   const port = await freePort();
   const inspectorPort = await freePort();
@@ -39,12 +39,18 @@ export async function startTestWorker(
     // The config's build command would rebuild the client on every start; global setup already did it.
     build: { command: '' } as never,
     // Tests share one IP, so the rate limiters are lifted unless a test asks for the production values.
-    ...(options.productionLimits || config !== 'wrangler.jsonc'
+    // The seat grace is shortened so takeover tests do not wait 30 s.
+    ...(config !== 'wrangler.jsonc'
       ? {}
       : {
           bindings: {
-            CREATE_LIMITER: { type: 'ratelimit', namespace_id: '1001', simple: { limit: 1_000_000, period: 60 } },
-            LOOKUP_LIMITER: { type: 'ratelimit', namespace_id: '1002', simple: { limit: 1_000_000, period: 60 } },
+            SEAT_GRACE_MS: { type: 'plain_text', value: String(options.seatGraceMs ?? 300) },
+            ...(options.productionLimits
+              ? {}
+              : {
+                  CREATE_LIMITER: { type: 'ratelimit', namespace_id: '1001', simple: { limit: 1_000_000, period: 60 } },
+                  LOOKUP_LIMITER: { type: 'ratelimit', namespace_id: '1002', simple: { limit: 1_000_000, period: 60 } },
+                }),
           },
         }),
     dev: { server: { hostname: '127.0.0.1', port }, inspector: { port: inspectorPort }, persist, registry, logLevel: process.env.TEST_WORKER_LOGS ? 'debug' : 'error' } as never,
@@ -67,9 +73,11 @@ export async function createRoom(origin: string): Promise<string> {
 export class Client {
   readonly messages: ServerMessage[] = [];
   playerId = '';
+  closeCode: number | null = null;
   token = '';
   private waiters: { match: (m: ServerMessage) => boolean; resolve: (m: ServerMessage) => void }[] = [];
   private constructor(readonly ws: WebSocket) {
+    ws.addEventListener('close', (ev) => void (this.closeCode = ev.code));
     ws.addEventListener('message', (ev) => {
       const msg = JSON.parse(String(ev.data)) as ServerMessage;
       this.messages.push(msg);
@@ -144,3 +152,73 @@ export class Client {
 }
 
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+
+/**
+ * Opens a socket with node:http so the server's close frame can be read directly: Node's global
+ * WebSocket only reports a close once the TCP connection ends, which the local dev proxy delays.
+ * Optionally sends one masked text frame first. Resolves with the text frames seen and the close code.
+ */
+export async function rawSocket(origin: string, path: string, send?: string): Promise<{ texts: string[]; closeCode: number | null }> {
+  const { request } = await import('node:http');
+  const { randomBytes } = await import('node:crypto');
+  const url = new URL(origin);
+  return new Promise((resolve, reject) => {
+    const req = request({
+      host: url.hostname,
+      port: url.port,
+      path,
+      headers: {
+        Connection: 'Upgrade',
+        Upgrade: 'websocket',
+        'Sec-WebSocket-Version': '13',
+        'Sec-WebSocket-Key': randomBytes(16).toString('base64'),
+      },
+    });
+    const texts: string[] = [];
+    const timer = setTimeout(() => {
+      req.destroy();
+      reject(new Error(`no close frame; texts=${JSON.stringify(texts)}`));
+    }, 5000);
+    req.on('error', reject);
+    req.on('response', (res) => reject(new Error(`upgrade refused: ${res.statusCode}`)));
+    req.on('upgrade', (_res, socket, head) => {
+      let buf = head;
+      const finish = (closeCode: number | null) => {
+        clearTimeout(timer);
+        socket.destroy();
+        resolve({ texts, closeCode });
+      };
+      const parse = () => {
+        while (buf.length >= 2) {
+          const opcode = buf[0]! & 0x0f;
+          let len = buf[1]! & 0x7f;
+          let offset = 2;
+          if (len === 126) {
+            if (buf.length < 4) return;
+            len = buf.readUInt16BE(2);
+            offset = 4;
+          }
+          if (buf.length < offset + len) return;
+          const payload = buf.subarray(offset, offset + len);
+          buf = buf.subarray(offset + len);
+          if (opcode === 1) texts.push(payload.toString('utf8'));
+          if (opcode === 8) return finish(payload.length >= 2 ? payload.readUInt16BE(0) : 1005);
+        }
+      };
+      socket.on('data', (d: Buffer) => {
+        buf = Buffer.concat([buf, d]);
+        parse();
+      });
+      socket.on('close', () => finish(null));
+      if (send !== undefined) {
+        const body = Buffer.from(send);
+        const mask = randomBytes(4);
+        const header = body.length < 126 ? Buffer.from([0x81, 0x80 | body.length]) : Buffer.from([0x81, 0x80 | 126, body.length >> 8, body.length & 0xff]);
+        socket.write(Buffer.concat([header, mask, Buffer.from(body.map((b, i) => b ^ mask[i % 4]!))]));
+      }
+      parse();
+    });
+    req.end();
+  });
+}

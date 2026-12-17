@@ -160,6 +160,10 @@ describe('anticheat service binding (end to end)', () => {
     const gone = b.nextState((x) => x.players.find((p) => p.id === a.playerId)?.online === false);
     await a.close();
     await gone;
+    const held = w.next((m) => m.t === 'rejected' && m.reason === 'seat-held');
+    w.send({ t: 'sit' });
+    await held;
+    await wait(450);
     const seated = b.nextState((x) => x.seats[0] === w.playerId);
     w.send({ t: 'sit' });
     await seated;
@@ -177,5 +181,18 @@ describe('anticheat service binding (end to end)', () => {
     expect(won(b.playerId)).toBe(false);
     expect(reqs.find((r) => r.body.playerId === a.playerId)!.body.moves.map((m) => m.move)).toEqual([{ cell: 0 }, { cell: 1 }]);
     expect(reqs.find((r) => r.body.playerId === w.playerId)!.body.moves.map((m) => m.move)).toEqual([{ cell: 2 }]);
+  });
+
+  it('forwards accepted moves as the parsed move, without extra fields', async () => {
+    await control('/_reset');
+    const { a, b } = await table();
+    const plan: [Client, unknown][] = [[a, { cell: 0, junk: 'x', playerId: 'evil' }], [b, { cell: 3 }], [a, { cell: 1 }], [b, { cell: 4 }], [a, { cell: 2 }]];
+    for (const [who, move] of plan) {
+      who.send({ t: 'move', move });
+      await b.nextState((s) => s.board.cells[(move as { cell: number }).cell] !== null);
+    }
+    const reqs = await waitForRequests(2);
+    const ra = reqs.find((r) => r.body.playerId === a.playerId)!.body;
+    expect(ra.moves.map((m) => m.move)).toEqual([{ cell: 0 }, { cell: 1 }, { cell: 2 }]);
   });
 });
