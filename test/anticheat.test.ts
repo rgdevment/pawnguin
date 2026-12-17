@@ -146,4 +146,36 @@ describe('anticheat service binding (end to end)', () => {
     b.send({ t: 'reset' });
     await next;
   });
+
+  it('marks only the player who made the winning move as the winner after a seat takeover', async () => {
+    await control('/_reset');
+    const { code, a, b } = await table();
+    const w = await Client.join(room.origin, code, 'Newcomer');
+    open.push(w);
+    for (const [who, cell] of [[a, 0], [b, 3], [a, 1], [b, 4]] as [Client, number][]) {
+      who.send({ t: 'move', move: { cell } });
+      await b.nextState((x) => x.board.cells[cell] !== null);
+    }
+    // Ann leaves mid-round; the newcomer takes her (offline) seat and completes her line.
+    const gone = b.nextState((x) => x.players.find((p) => p.id === a.playerId)?.online === false);
+    await a.close();
+    await gone;
+    const seated = b.nextState((x) => x.seats[0] === w.playerId);
+    w.send({ t: 'sit' });
+    await seated;
+    w.send({ t: 'move', move: { cell: 2 } });
+    const end = await b.nextState((x) => x.board.outcome !== null);
+    expect(end.board.outcome).toMatchObject({ kind: 'win', seat: 0 });
+
+    const reqs = await waitForRequests(3);
+    await wait(300);
+    const all = await recorded();
+    expect(all).toHaveLength(3);
+    const won = (id: string) => reqs.find((r) => r.body.playerId === id)!.body.result.won;
+    expect(won(w.playerId)).toBe(true);
+    expect(won(a.playerId)).toBe(false);
+    expect(won(b.playerId)).toBe(false);
+    expect(reqs.find((r) => r.body.playerId === a.playerId)!.body.moves.map((m) => m.move)).toEqual([{ cell: 0 }, { cell: 1 }]);
+    expect(reqs.find((r) => r.body.playerId === w.playerId)!.body.moves.map((m) => m.move)).toEqual([{ cell: 2 }]);
+  });
 });

@@ -27,13 +27,26 @@ export function makePersistDir(): string {
   return mkdtempSync(join(tmpdir(), 'pawnguin-test-'));
 }
 
-export async function startTestWorker(persist: string, config = 'wrangler.jsonc', registry = join(persist, 'registry')): Promise<TestWorker> {
+export async function startTestWorker(
+  persist: string,
+  config = 'wrangler.jsonc', registry = join(persist, 'registry'),
+  options: { productionLimits?: boolean } = {},
+): Promise<TestWorker> {
   const port = await freePort();
   const inspectorPort = await freePort();
   const worker = await startWorker({
     config,
     // The config's build command would rebuild the client on every start; global setup already did it.
     build: { command: '' } as never,
+    // Tests share one IP, so the rate limiters are lifted unless a test asks for the production values.
+    ...(options.productionLimits || config !== 'wrangler.jsonc'
+      ? {}
+      : {
+          bindings: {
+            CREATE_LIMITER: { type: 'ratelimit', namespace_id: '1001', simple: { limit: 1_000_000, period: 60 } },
+            LOOKUP_LIMITER: { type: 'ratelimit', namespace_id: '1002', simple: { limit: 1_000_000, period: 60 } },
+          },
+        }),
     dev: { server: { hostname: '127.0.0.1', port }, inspector: { port: inspectorPort }, persist, registry, logLevel: process.env.TEST_WORKER_LOGS ? 'debug' : 'error' } as never,
   });
   await worker.ready;
@@ -120,8 +133,12 @@ export class Client {
 
   async close(): Promise<void> {
     if (this.ws.readyState === WebSocket.CLOSED) return;
-    const closed = new Promise<void>((r) => this.ws.addEventListener('close', () => r(), { once: true }));
-    this.ws.close(1000);
+    const closed = new Promise<void>((resolve) => {
+      this.ws.addEventListener('close', () => resolve(), { once: true });
+      // A peer that never completes the close handshake must not hang the suite.
+      setTimeout(resolve, 2000).unref();
+    });
+    if (this.ws.readyState === WebSocket.OPEN) this.ws.close(1000);
     await closed;
   }
 }
