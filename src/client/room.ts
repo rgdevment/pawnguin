@@ -139,31 +139,32 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
     cardGrid,
   );
   const gameSlot = h('div');
+  const roomPanel = h(
+    'section',
+    { class: 'order-2 flex flex-col gap-4 lg:order-1 lg:w-80 lg:flex-none', 'aria-label': 'Sala' },
+    h(
+      'div',
+      { class: 'flex flex-col gap-3 rounded-3xl bg-ink p-5 text-white' },
+      h('p', { class: 'text-sm text-white/75' }, 'Código de la sala'),
+      h('p', { class: 'font-display text-6xl leading-none font-bold tracking-[0.08em]', 'data-testid': 'room-code' }, code),
+      h('p', { class: 'text-sm text-white/75' }, 'Quien abra el enlace o lea el QR entra directo desde su teléfono o su navegador.'),
+      h('div', { class: 'flex flex-wrap gap-2' }, copyButton, qrButton),
+      qr,
+    ),
+    h(
+      'div',
+      { class: 'flex flex-col gap-2' },
+      h('div', { class: 'flex items-baseline justify-between' }, h('h2', { class: 'font-display text-xl font-semibold' }, 'En la sala'), playersTitle),
+      playerList,
+    ),
+  );
 
   root.replaceChildren(
     header(statusPill),
     h(
       'main',
       { class: 'mx-auto flex max-w-7xl flex-col gap-6 px-4 py-5 lg:flex-row lg:items-start lg:gap-8 lg:px-6 lg:py-8' },
-      h(
-        'section',
-        { class: 'order-2 flex flex-col gap-4 lg:order-1 lg:w-80 lg:flex-none', 'aria-label': 'Sala' },
-        h(
-          'div',
-          { class: 'flex flex-col gap-3 rounded-3xl bg-ink p-5 text-white' },
-          h('p', { class: 'text-sm text-white/75' }, 'Código de la sala'),
-          h('p', { class: 'font-display text-6xl leading-none font-bold tracking-[0.08em]', 'data-testid': 'room-code' }, code),
-          h('p', { class: 'text-sm text-white/75' }, 'Quien abra el enlace o lea el QR entra directo desde su teléfono o su navegador.'),
-          h('div', { class: 'flex flex-wrap gap-2' }, copyButton, qrButton),
-          qr,
-        ),
-        h(
-          'div',
-          { class: 'flex flex-col gap-2' },
-          h('div', { class: 'flex items-baseline justify-between' }, h('h2', { class: 'font-display text-xl font-semibold' }, 'En la sala'), playersTitle),
-          playerList,
-        ),
-      ),
+      roomPanel,
       toastLine,
       h('section', { class: 'order-1 flex min-w-0 flex-1 flex-col gap-4 lg:order-2', 'aria-label': 'Juego' }, picker, gameSlot),
     ),
@@ -187,18 +188,24 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
 
   function renderPicker(): void {
     if (!state) return;
+    const solo = state.mode === 'solo';
     const isHost = state.host === me;
     const info = GAMES[state.game];
     const open = isHost && (pickerOpen || roundIdle(state));
     pickerLine.textContent = isHost
       ? open
-        ? 'Elige la prueba: todos la ven en su pantalla al instante.'
+        ? solo
+          ? 'Elige la prueba.'
+          : 'Elige la prueba: todos la ven en su pantalla al instante.'
         : `Prueba: ${info.name}`
       : `Prueba: ${info.name} · elige ${nameOf(state, state.host)}`;
     pickerToggle.hidden = !isHost || roundIdle(state);
     pickerToggle.textContent = pickerOpen ? 'Cerrar' : 'Cambiar de prueba';
     cardGrid.hidden = !open;
+    cardGrid.classList.toggle('grid-cols-3', !solo);
+    cardGrid.classList.toggle('grid-cols-2', solo);
     for (const { game, card } of cards) {
+      card.hidden = solo && game === 'three-in-a-row';
       const current = game === state.game;
       card.setAttribute('aria-pressed', String(current));
       card.classList.toggle('border-accent', current);
@@ -234,6 +241,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
       gameSlot.replaceChildren(view.view.el);
       pickerOpen = false;
     }
+    roomPanel.hidden = state.mode === 'solo';
     renderPicker();
     renderPlayers(state);
     view.view.render(state, me);

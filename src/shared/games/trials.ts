@@ -64,3 +64,26 @@ export function trialProgress(board: TrialBoard): { done: number; total: number 
 export function trialScore(board: TrialBoard): number | undefined {
   return board.game === KNIGHT_TOUR_ID ? board.path.length : undefined;
 }
+
+// Compact move codes keep an attempt's log small enough to buffer in a WebSocket attachment.
+export function encodeTrialMove(move: unknown): string {
+  if (typeof move === 'object' && move !== null && 'to' in move) return String((move as { to: string }).to);
+  const { cell, value } = move as { cell: number; value: number | null };
+  return `${cell}=${value ?? ''}`;
+}
+
+export function decodeTrialMove(game: TrialGameId, code: string): unknown {
+  if (game === KNIGHT_TOUR_ID) return { to: code };
+  const [cell, value] = code.split('=');
+  return { cell: Number(cell), value: value ? Number(value) : null };
+}
+
+export function replayTrial(game: TrialGameId, seed: string, codes: readonly string[]): TrialBoard | null {
+  let board = newTrialBoard(game, seed);
+  for (const code of codes) {
+    if (!board) return null;
+    const verdict = applyTrialMove(board, decodeTrialMove(game, code));
+    board = verdict.ok ? verdict.board : null;
+  }
+  return board;
+}

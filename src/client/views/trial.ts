@@ -45,7 +45,8 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
 
   const list = h('ul', { class: 'flex flex-col gap-2' });
   const roundButton = h('button', { type: 'button', class: darkClass }, 'Nueva ronda');
-  roundButton.addEventListener('click', () => ctx.send({ t: 'reset' }));
+  roundButton.addEventListener('click', () => ctx.send({ t: state?.mode === 'solo' ? 'start' : 'reset' }));
+  const listHeading = h('h2', { class: 'font-display text-xl font-semibold' }, spec.listTitle);
   const roundHint = h('p', { class: 'text-sm text-muted' });
 
   const el = h(
@@ -66,7 +67,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     h(
       'section',
       { class: 'flex flex-col gap-3', 'aria-label': spec.listTitle },
-      h('h2', { class: 'font-display text-xl font-semibold' }, spec.listTitle),
+      listHeading,
       list,
       roundButton,
       roundHint,
@@ -83,7 +84,8 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     const trial = next.trial;
     if (!trial) return;
     const mine = myAttempt(trial);
-    subtitle.textContent = spec.subtitle(trial);
+    const solo = next.mode === 'solo';
+    subtitle.textContent = solo ? `A solas · tablero de ${trial.size}×${trial.size}, nuevo en cada intento` : spec.subtitle(trial);
     startHint.textContent = spec.startHint(trial);
     startPanel.hidden = mine !== undefined;
     playPanel.hidden = mine === undefined || trial.mine === null;
@@ -92,10 +94,16 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     ending.textContent = mine && mine.status !== 'playing' ? spec.ending(mine) + (mine.voided ? ' Este intento no es válido.' : '') : '';
 
     const isHost = next.host === me;
-    roundButton.hidden = !isHost;
-    roundHint.textContent = isHost
-      ? 'Abre otra ronda con un tablero nuevo cuando todos terminen.'
-      : `${nameOf(next, next.host)} abre la próxima ronda.`;
+    listHeading.hidden = solo;
+    list.hidden = solo;
+    roundButton.textContent = solo ? 'Otro intento' : 'Nueva ronda';
+    roundButton.hidden = solo ? mine === undefined || mine.status === 'playing' : !isHost;
+    roundHint.textContent = solo
+      ? ''
+      : isHost
+        ? 'Abre otra ronda con un tablero nuevo cuando todos terminen.'
+        : `${nameOf(next, next.host)} abre la próxima ronda.`;
+    roundHint.hidden = solo;
     renderList(next, trial);
     tick();
   }

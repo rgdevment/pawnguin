@@ -33,6 +33,12 @@ export function renderHome(root: HTMLElement, go: (path: string) => void, initia
     value: initialCode,
   });
   const submit = h('button', { type: 'submit', class: primaryClass });
+  const soloButton = h(
+    'button',
+    { type: 'button', class: 'flex min-h-12 w-full items-center justify-center rounded-xl border border-field bg-white px-4 font-semibold text-ink disabled:opacity-60' },
+    'Jugar solo',
+  );
+  soloButton.addEventListener('click', () => void createRoom('solo'));
   const codeField = h(
     'div',
     { class: 'flex flex-col gap-1.5' },
@@ -88,14 +94,19 @@ export function renderHome(root: HTMLElement, go: (path: string) => void, initia
     submit,
   );
 
-  async function onSubmit(): Promise<void> {
+  function namedPlayer(): boolean {
     const name = cleanName(nameInput.value);
     if (!name) {
       error.textContent = 'Escribe tu nombre para entrar.';
       nameInput.focus();
-      return;
+      return false;
     }
     saveName(name);
+    return true;
+  }
+
+  async function onSubmit(): Promise<void> {
+    if (!namedPlayer()) return;
     if (mode === 'join') {
       const code = normalizeCode(codeInput.value);
       if (!code) {
@@ -106,15 +117,22 @@ export function renderHome(root: HTMLElement, go: (path: string) => void, initia
       go(`/r/${code}`);
       return;
     }
+    await createRoom('room');
+  }
+
+  async function createRoom(roomMode: 'room' | 'solo'): Promise<void> {
+    if (roomMode === 'solo' && !namedPlayer()) return;
     submit.disabled = true;
+    soloButton.disabled = true;
     try {
-      const res = await fetch('/api/rooms', { method: 'POST' });
+      const res = await fetch('/api/rooms', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: roomMode }) });
       const body = (await res.json()) as { code?: string };
       if (!res.ok || !body.code) throw new Error(String(res.status));
       go(`/r/${body.code}`);
     } catch {
       error.textContent = 'No pudimos crear la sala. Inténtalo de nuevo.';
       submit.disabled = false;
+      soloButton.disabled = false;
     }
   }
 
@@ -131,6 +149,13 @@ export function renderHome(root: HTMLElement, go: (path: string) => void, initia
       ),
       h('div', { role: 'tablist', class: 'grid grid-cols-2 gap-1 rounded-[14px] bg-sand p-1' }, tabs),
       form,
+      h(
+        'div',
+        { class: 'flex flex-col gap-2 rounded-3xl border border-line p-4 sm:p-6' },
+        h('p', { class: 'font-display text-lg font-semibold' }, 'Practica a solas'),
+        h('p', { class: 'text-sm text-muted' }, 'Salto del caballo o cuadrado mágico con tu reloj. Cada intento trae un tablero nuevo.'),
+        soloButton,
+      ),
     ),
   );
   sync();

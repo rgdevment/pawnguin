@@ -4,6 +4,7 @@ import type { TrialBoard, TrialGameId } from './games/trials';
 
 export const MAX_MESSAGE_BYTES = 2048;
 export const MAX_NAME_LENGTH = 24;
+export const MAX_TICKET_LENGTH = 512;
 
 // No 0/O or 1/I: codes are read aloud and typed on phones.
 export const CODE_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
@@ -29,6 +30,8 @@ export const THREE_IN_A_ROW_ID = 'three-in-a-row';
 export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId;
 export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, THREE_IN_A_ROW_ID];
 
+export type RoomMode = 'room' | 'solo';
+
 export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
@@ -36,7 +39,7 @@ export type ClientMessage =
   | { t: 'move'; move: unknown; clientTime?: number }
   | { t: 'reset' }
   | { t: 'pick'; game: GameId }
-  | { t: 'start' }
+  | { t: 'start'; ticket?: string }
   | { t: 'quit' };
 
 export type Mark = 0 | 1;
@@ -79,6 +82,7 @@ export interface PublicTrial {
 
 export interface PublicState {
   code: string;
+  mode: RoomMode;
   now: number;
   host: string | null;
   game: GameId;
@@ -133,9 +137,13 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'sit':
     case 'stand':
     case 'reset':
-    case 'start':
     case 'quit':
       return { t: msg['t'] };
+    case 'start': {
+      const ticket = msg['ticket'];
+      if (ticket === undefined) return { t: 'start' };
+      return typeof ticket === 'string' && ticket.length > 0 && ticket.length <= MAX_TICKET_LENGTH ? { t: 'start', ticket } : null;
+    }
     case 'pick': {
       const game = msg['game'];
       return GAME_IDS.includes(game as GameId) ? { t: 'pick', game: game as GameId } : null;
