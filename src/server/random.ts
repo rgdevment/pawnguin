@@ -16,6 +16,16 @@ export function randomId(): string {
   return pick(ID_ALPHABET, 12);
 }
 
+// Rejection sampling keeps every value equally likely.
+export function randomInt(max: number): number {
+  const limit = Math.floor(0x1_0000_0000 / max) * max;
+  const buffer = new Uint32Array(1);
+  for (;;) {
+    const value = crypto.getRandomValues(buffer)[0] as number;
+    if (value < limit) return value % max;
+  }
+}
+
 export function randomToken(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
