@@ -117,6 +117,7 @@ const MAX_PLAYERS = 64;
 const MAX_SOCKETS = 64;
 const MAX_ATTEMPT_MOVES = 400;
 const SOLO_START_GAP_MS = 3000;
+const SOLO_SIZES: Record<TrialGameId, readonly number[]> = { 'knight-tour': [5, 6, 7, 8], 'magic-square': [3, 4] };
 // Moves wait in the player's socket attachment and reach storage in batches; a restart loses at most this many.
 const FLUSH_EVERY = 32;
 const BURST_MESSAGES = 20;
@@ -272,7 +273,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       if (!tag) return this.fail(ws, 'hello-first');
       if (msg.t === 'move') this.move(ws, meta, tag.playerId, msg.move, msg.clientTime);
       else if (msg.t === 'pick') this.pick(ws, tag.playerId, msg.game);
-      else if (msg.t === 'start') this.startAttempt(ws, meta, tag.playerId, msg.ticket ?? null);
+      else if (msg.t === 'start') this.startAttempt(ws, meta, tag.playerId, msg);
       else if (msg.t === 'quit') this.quitAttempt(ws, meta, tag.playerId);
       else if (msg.t === 'reset') this.reset(ws, tag.playerId);
       else this.seatAction(ws, tag.playerId, msg.t);
@@ -397,20 +398,20 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     }
   }
 
-  private startAttempt(ws: WebSocket, meta: RoomMeta, playerId: string, ticket: string | null): void {
+  private startAttempt(ws: WebSocket, meta: RoomMeta, playerId: string, msg: Extract<ClientMessage, { t: 'start' }>): void {
     let game = this.game();
-    const gameId = game.gameId;
+    const solo = meta.mode === 'solo';
+    const gameId = solo ? (msg.game ?? game.gameId) : game.gameId;
     if (!isTrialGame(gameId)) return this.reject(ws, 'bad-move');
     const existing = this.attempt(game.round, playerId);
-    if (existing && meta.mode !== 'solo') return this.reject(ws, 'already-played');
+    if (existing && !solo) return this.reject(ws, 'already-played');
     if (existing?.status === 'playing') return this.reject(ws, 'game-in-progress');
-    if (meta.mode === 'solo') {
+    if (solo) {
       const last = this.sql<{ at: number | null }>('SELECT MAX(started_at) AS at FROM attempts WHERE player_id = ?', playerId)[0]?.at;
       if (last !== null && last !== undefined && Date.now() - last < SOLO_START_GAP_MS) return this.reject(ws, 'too-soon');
-    }
-    if (existing) {
-      // Alone, every attempt gets a board of its own.
-      game = nextGame(game, gameId);
+      if (msg.size !== undefined && !SOLO_SIZES[gameId].includes(msg.size)) return this.reject(ws, 'bad-move');
+      // Alone, every attempt gets a board of its own, of the size the player chose.
+      game = nextGame(game, gameId, msg.size);
       this.put<GameRecord>('game', game);
     }
     if (!game.seed || !newTrialBoard(gameId, game.seed)) return this.reject(ws, 'bad-move');
@@ -423,7 +424,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       meta.mode ?? 'room',
       game.seed,
       Date.now(),
-      ticket,
+      msg.ticket ?? null,
     );
     this.broadcast();
   }
@@ -734,6 +735,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
         done,
         total,
         voided: voided.has(row.player_id),
+        ranked: row.ticket !== null,
       };
     });
     const size = (game.seed ? newTrialBoard(gameId, game.seed)?.size : undefined) ?? 0;
@@ -843,14 +845,14 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
 }
 
 // A new round never repeats the board just played.
-function nextGame(game: GameRecord, gameId: GameId): GameRecord {
-  let next = newGame(game.round + 1, gameId);
-  while (next.seed !== null && next.seed === game.seed) next = newGame(game.round + 1, gameId);
+function nextGame(game: GameRecord, gameId: GameId, size?: number): GameRecord {
+  let next = newGame(game.round + 1, gameId, size);
+  while (next.seed !== null && next.seed === game.seed) next = newGame(game.round + 1, gameId, size);
   return next;
 }
 
-function newGame(round: number, gameId: GameId): GameRecord {
-  const seed = isTrialGame(gameId) ? randomTrialSeed(gameId) : null;
+function newGame(round: number, gameId: GameId, size?: number): GameRecord {
+  const seed = isTrialGame(gameId) ? randomTrialSeed(gameId, size) : null;
   return { round, gameId, seed, board: initialBoard(), moves: 0, log: [], startedAt: Date.now(), lastMoveAt: null };
 }
 

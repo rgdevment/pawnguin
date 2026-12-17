@@ -1,6 +1,6 @@
 import { KNIGHT_TOUR_ID } from './games/knight-tour';
 import { MAGIC_SQUARE_ID } from './games/magic-square';
-import type { TrialBoard, TrialGameId } from './games/trials';
+import { isTrialGame, type TrialBoard, type TrialGameId } from './games/trials';
 
 export const MAX_MESSAGE_BYTES = 2048;
 export const MAX_NAME_LENGTH = 24;
@@ -39,7 +39,7 @@ export type ClientMessage =
   | { t: 'move'; move: unknown; clientTime?: number }
   | { t: 'reset' }
   | { t: 'pick'; game: GameId }
-  | { t: 'start'; ticket?: string }
+  | { t: 'start'; ticket?: string; game?: TrialGameId; size?: number }
   | { t: 'quit' };
 
 export type Mark = 0 | 1;
@@ -70,6 +70,7 @@ export interface PublicAttempt {
   done: number;
   total: number;
   voided: boolean;
+  ranked: boolean;
 }
 
 export interface PublicTrial {
@@ -141,9 +142,21 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'quit':
       return { t: msg['t'] };
     case 'start': {
-      const ticket = msg['ticket'];
-      if (ticket === undefined) return { t: 'start' };
-      return typeof ticket === 'string' && ticket.length > 0 && ticket.length <= MAX_TICKET_LENGTH ? { t: 'start', ticket } : null;
+      const { ticket, game, size } = msg;
+      const start: Extract<ClientMessage, { t: 'start' }> = { t: 'start' };
+      if (ticket !== undefined) {
+        if (typeof ticket !== 'string' || ticket.length === 0 || ticket.length > MAX_TICKET_LENGTH) return null;
+        start.ticket = ticket;
+      }
+      if (game !== undefined) {
+        if (!isTrialGame(game)) return null;
+        start.game = game;
+      }
+      if (size !== undefined) {
+        if (!Number.isInteger(size) || (size as number) < 3 || (size as number) > 8) return null;
+        start.size = size as number;
+      }
+      return start;
     }
     case 'pick': {
       const game = msg['game'];

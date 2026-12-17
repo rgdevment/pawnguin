@@ -4,35 +4,55 @@ import type { TrialGameId } from '../../shared/games/trials';
 import { randomInt } from '../random';
 
 const LO_SHU: readonly number[] = [2, 7, 6, 9, 5, 1, 4, 3, 8];
-const SQUARE_SIZE = 3;
-const SQUARE_CENTER = 4;
+const FOUR_BY_FOUR: readonly (readonly number[])[] = [
+  [16, 3, 2, 13, 5, 10, 11, 8, 9, 6, 7, 12, 4, 15, 14, 1],
+  [7, 12, 1, 14, 2, 13, 8, 11, 16, 3, 10, 5, 9, 6, 15, 4],
+  [1, 15, 14, 4, 12, 6, 7, 9, 8, 10, 11, 5, 13, 3, 2, 16],
+];
+export const SQUARE_SEED_SIZES: readonly number[] = [3, 4];
+const FIXED_CELLS: Record<number, number> = { 3: 1, 4: 4 };
 
-export function randomTrialSeed(game: TrialGameId): string {
-  return game === KNIGHT_TOUR_ID ? randomKnightSeed() : randomSquareSeed();
+export function randomTrialSeed(game: TrialGameId, size?: number): string {
+  return game === KNIGHT_TOUR_ID ? randomKnightSeed(size) : randomSquareSeed(size);
 }
 
-export function randomKnightSeed(): string {
-  const size = KNIGHT_MIN_SIZE + randomInt(KNIGHT_MAX_SIZE - KNIGHT_MIN_SIZE + 1);
+export function randomKnightSeed(size = KNIGHT_MIN_SIZE + randomInt(KNIGHT_MAX_SIZE - KNIGHT_MIN_SIZE + 1)): string {
   const starts = Array.from({ length: size * size }, (_, i) => i).filter((i) => canStartTour(size, i));
   return formatKnightSeed({ size, start: starts[randomInt(starts.length)] as number });
 }
 
-// Every 3×3 magic square is a symmetry of Lo Shu with 5 in the centre, so one fixed side cell picks the variant.
-export function randomSquareSeed(): string {
-  const solution = loShuSymmetries()[randomInt(8)] as number[];
-  const cells = Array.from({ length: SQUARE_SIZE * SQUARE_SIZE }, (_, i) => i).filter((i) => i !== SQUARE_CENTER);
-  const cell = cells[randomInt(cells.length)] as number;
-  const fixed: Grid = Array<number | null>(SQUARE_SIZE * SQUARE_SIZE).fill(null);
-  fixed[cell] = solution[cell] as number;
-  return formatSquareSeed({ size: SQUARE_SIZE, fixed });
+// The fixed cells come from a known solution, so every seed can be solved; a 3×3 never fixes its centre, always 5.
+export function randomSquareSeed(size = 3): string {
+  const solutions = magicSquares(size);
+  const solution = solutions[randomInt(solutions.length)] as number[];
+  const cells = Array.from({ length: size * size }, (_, i) => i).filter((i) => !(size === 3 && i === 4));
+  const fixed: Grid = Array<number | null>(size * size).fill(null);
+  for (let left = FIXED_CELLS[size] ?? 1; left > 0; left--) {
+    const cell = cells.splice(randomInt(cells.length), 1)[0] as number;
+    fixed[cell] = solution[cell] as number;
+  }
+  return formatSquareSeed({ size, fixed });
+}
+
+export function magicSquares(size: number): number[][] {
+  if (size === 3) return symmetries(LO_SHU, 3);
+  if (size === 4) {
+    const last = size * size + 1;
+    const all = FOUR_BY_FOUR.flatMap((square) => [...symmetries(square, 4), ...symmetries(square.map((v) => last - v), 4)]);
+    return [...new Map(all.map((s) => [s.join(','), s])).values()];
+  }
+  throw new Error(`no magic squares of size ${size}`);
 }
 
 export function loShuSymmetries(): number[][] {
-  const n = SQUARE_SIZE;
+  return symmetries(LO_SHU, 3);
+}
+
+function symmetries(square: readonly number[], n: number): number[][] {
   const rotate = (g: readonly number[]) => g.map((_, i) => g[(n - 1 - (i % n)) * n + Math.floor(i / n)] as number);
   const mirror = (g: readonly number[]) => g.map((_, i) => g[Math.floor(i / n) * n + (n - 1 - (i % n))] as number);
   const out: number[][] = [];
-  let grid = LO_SHU.slice();
+  let grid = square.slice();
   for (let r = 0; r < 4; r++) {
     out.push(grid, mirror(grid));
     grid = rotate(grid);
