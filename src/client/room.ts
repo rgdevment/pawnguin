@@ -142,8 +142,8 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
     if (!state) return;
     const { players, seats, board } = state;
     const mySeat = seats.indexOf(me);
-    const online = players.filter((p) => p.online).length;
-    playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
+    const online = new Set(players.filter((p) => p.online).map((p) => p.id));
+    playersTitle.textContent = online.size === 1 ? '1 conectado' : `${online.size} conectados`;
 
     playerList.replaceChildren(
       ...players.map((p, i) => {
@@ -190,7 +190,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
     }
 
     seatButton.textContent = mySeat >= 0 ? 'Dejar el asiento' : 'Sentarme a jugar';
-    seatButton.disabled = mySeat < 0 && !seats.includes(null);
+    seatButton.disabled = mySeat < 0 && seats.every((owner) => owner !== null && online.has(owner));
     resetButton.disabled = mySeat < 0;
     metaLine.textContent =
       board.lastMoveAt === null

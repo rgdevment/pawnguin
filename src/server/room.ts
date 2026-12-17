@@ -226,9 +226,6 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     const seats = this.seats();
     const seat = seats.indexOf(playerId);
 
-    if (action !== 'reset' && this.game().moves === 0) {
-      kv.put<GameRecord>('game', { ...this.game(), startedAt: Date.now() });
-    }
     if (action === 'sit') {
       if (seat >= 0) return this.broadcast();
       const online = this.onlinePlayers();
@@ -236,6 +233,8 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
       if (free < 0) return this.reject(ws, 'no-free-seat');
       seats[free] = playerId;
       kv.put('seats', seats);
+      const game = this.game();
+      if (game.moves === 0 && !seats.includes(null)) kv.put<GameRecord>('game', { ...game, startedAt: Date.now() });
     } else if (action === 'stand') {
       if (seat < 0) return this.reject(ws, 'not-seated');
       seats[seat] = null;
