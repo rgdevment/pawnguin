@@ -41,7 +41,8 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
         { class: 'flex flex-col gap-3 rounded-3xl bg-paper p-4 sm:p-6' },
         h('p', {}, 'Entraste como ', h('strong', {}, `@${handle}`), '.'),
         h('p', { class: 'text-sm text-muted' }, 'Para entrar en otro dispositivo usa tu identificador y tu código de recuperación.'),
-        h('a', { href: '/ranking', class: primaryClass }, 'Ver el ranking'),
+        h('a', { href: '/records', class: primaryClass }, 'Mis récords'),
+        h('a', { href: '/ranking', class: secondaryClass }, 'Ver el ranking'),
         h(
           'button',
           {

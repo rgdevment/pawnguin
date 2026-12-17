@@ -3,6 +3,7 @@ import { roomExists } from './connection';
 import { renderAccount } from './account-page';
 import { renderHome } from './home';
 import { renderRanking } from './ranking-page';
+import { renderRecords } from './records-page';
 import { renderReview } from './review-page';
 import { renderRoom } from './room';
 import { savedName } from './storage';
@@ -44,6 +45,11 @@ function renderExtraPage(): boolean {
   if (ranking) {
     document.title = 'Ranking · Pawnguin';
     cleanup = renderRanking(root, go, ranking[1] ?? null);
+    return true;
+  }
+  if (/^\/records\/?$/.test(location.pathname)) {
+    document.title = 'Tus récords · Pawnguin';
+    cleanup = renderRecords(root);
     return true;
   }
   if (/^\/cuenta\/?$/.test(location.pathname)) {
