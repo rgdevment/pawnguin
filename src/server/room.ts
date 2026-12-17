@@ -136,6 +136,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   private rowsWritten = 0;
   private recovered = false;
   private readonly boards = new Map<string, TrialBoard>();
+  private readonly departed = new WeakSet<WebSocket>();
 
   constructor(ctx: DurableObjectState, env: Env & AnticheatEnv) {
     super(ctx, env);
@@ -280,6 +281,9 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   }
 
   private leave(ws: WebSocket): void {
+    // An error may be followed by a close for the same socket; its moves must be written once.
+    if (this.departed.has(ws)) return;
+    this.departed.add(ws);
     const tag = this.tagOf(ws);
     if (tag) {
       const attempt = this.attempt(this.game().round, tag.playerId);
@@ -400,8 +404,11 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     const existing = this.attempt(game.round, playerId);
     if (existing && meta.mode !== 'solo') return this.reject(ws, 'already-played');
     if (existing?.status === 'playing') return this.reject(ws, 'game-in-progress');
+    if (meta.mode === 'solo') {
+      const last = this.sql<{ at: number | null }>('SELECT MAX(started_at) AS at FROM attempts WHERE player_id = ?', playerId)[0]?.at;
+      if (last !== null && last !== undefined && Date.now() - last < SOLO_START_GAP_MS) return this.reject(ws, 'too-soon');
+    }
     if (existing) {
-      if (Date.now() - existing.started_at < SOLO_START_GAP_MS) return this.reject(ws, 'too-soon');
       // Alone, every attempt gets a board of its own.
       game = nextGame(game, gameId);
       this.put<GameRecord>('game', game);

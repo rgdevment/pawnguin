@@ -82,6 +82,17 @@ describe('repeated attempts', () => {
     expect(new Set(reqs.map((r) => r.attemptId)).size).toBe(3);
   }, 40_000);
 
+  it('picking the game again does not skip the pause between solo attempts', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    await startAttempt(a);
+    await quit(a);
+    await pick(a, 'magic-square');
+    await expectReject(a, { t: 'start' }, 'too-soon');
+    await wait(3100);
+    await startAttempt(a);
+  }, 20_000);
+
   it('a room keeps mode room and a second start stays already-played', async () => {
     const code = await rig.create();
     const a = await rig.join(code, 'Ann');
