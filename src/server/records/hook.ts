@@ -42,6 +42,7 @@ export async function onAttemptFinished(env: RankingEnv, attempt: FinishedAttemp
     mark,
     verdict,
     ranked,
+    nonce: ticket.nonce,
     at: now,
   });
   return written;

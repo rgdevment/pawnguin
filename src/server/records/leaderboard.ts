@@ -16,6 +16,7 @@ export interface FinishInput {
   mark: Mark;
   verdict: Verdict;
   ranked: boolean;
+  nonce: string;
   at: number;
 }
 
@@ -47,6 +48,12 @@ interface BestRow extends Record<string, SqlStorageValue> {
   pub_at: number | null;
   pub_state: string | null;
   pending: string | null;
+  last_ticket: string | null;
+}
+
+interface TicketUse {
+  nonce: string;
+  attemptId: string;
 }
 
 interface Best {
@@ -54,6 +61,7 @@ interface Best {
   personal: StoredMark | null;
   public: (StoredMark & { state: PublicState }) | null;
   pending: StoredMark | null;
+  lastTicket: TicketUse | null;
 }
 
 const TOP_LIMIT = 50;
@@ -77,7 +85,8 @@ export class Leaderboard extends DurableObject {
         pub_attempt TEXT,
         pub_at INTEGER,
         pub_state TEXT,
-        pending TEXT
+        pending TEXT,
+        last_ticket TEXT
       ) WITHOUT ROWID
     `);
     this.db = new CountingSql(ctx.storage.sql);
@@ -85,8 +94,8 @@ export class Leaderboard extends DurableObject {
 
   finish(input: FinishInput): Written<boolean> {
     if (input.verdict === 'reject') return { value: false, written: 0 };
-    const ranked = input.ranked;
     const before = this.load(input.handle);
+    const ranked = input.ranked && !usedByAnotherAttempt(before.lastTicket, input);
     const next = structuredClone(before);
     const mark: StoredMark = { ...input.mark, at: input.at, attemptId: input.attemptId };
 
@@ -96,6 +105,8 @@ export class Leaderboard extends DurableObject {
       if (next.pending && !isBetter(next.pending, next.public)) next.pending = null;
     }
     if (ranked && input.verdict === 'suspect' && isBetter(mark, next.public) && isBetter(mark, next.pending)) next.pending = mark;
+    // The ticket rides along only on a row that changes anyway, so tracking it costs no extra write.
+    if (ranked && !sameRecords(before, next)) next.lastTicket = { nonce: input.nonce, attemptId: input.attemptId };
     return this.save(before, next);
   }
 
@@ -158,18 +169,18 @@ export class Leaderboard extends DurableObject {
 
   private load(handle: string): Best {
     const row = this.db.one<BestRow>('SELECT * FROM bests WHERE handle = ?', handle);
-    return row ? toBest(row) : { handle, personal: null, public: null, pending: null };
+    return row ? toBest(row) : { handle, personal: null, public: null, pending: null, lastTicket: null };
   }
 
   private save(before: Best, next: Best): Written<boolean> {
     if (JSON.stringify(before) === JSON.stringify(next)) return { value: false, written: 0 };
     const pub = next.public;
     const written = this.db.run(
-      `INSERT INTO bests (handle, personal, pub_won, pub_score, pub_time, pub_attempt, pub_at, pub_state, pending)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO bests (handle, personal, pub_won, pub_score, pub_time, pub_attempt, pub_at, pub_state, pending, last_ticket)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (handle) DO UPDATE SET personal = excluded.personal, pub_won = excluded.pub_won, pub_score = excluded.pub_score,
          pub_time = excluded.pub_time, pub_attempt = excluded.pub_attempt, pub_at = excluded.pub_at, pub_state = excluded.pub_state,
-         pending = excluded.pending`,
+         pending = excluded.pending, last_ticket = excluded.last_ticket`,
       next.handle,
       next.personal ? JSON.stringify(next.personal) : null,
       pub ? Number(pub.won) : null,
@@ -179,6 +190,7 @@ export class Leaderboard extends DurableObject {
       pub?.at ?? null,
       pub?.state ?? null,
       next.pending ? JSON.stringify(next.pending) : null,
+      next.lastTicket ? JSON.stringify(next.lastTicket) : null,
     );
     if (JSON.stringify(before.public) !== JSON.stringify(next.public)) this.top = null;
     return { value: true, written };
@@ -202,5 +214,14 @@ function toBest(row: BestRow): Best {
     personal: row.personal ? (JSON.parse(row.personal) as StoredMark) : null,
     public: pub,
     pending: row.pending ? (JSON.parse(row.pending) as StoredMark) : null,
+    lastTicket: row.last_ticket ? (JSON.parse(row.last_ticket) as TicketUse) : null,
   };
+}
+
+function usedByAnotherAttempt(last: TicketUse | null, input: FinishInput): boolean {
+  return last !== null && last.nonce === input.nonce && last.attemptId !== input.attemptId;
+}
+
+function sameRecords(a: Best, b: Best): boolean {
+  return JSON.stringify([a.personal, a.public, a.pending]) === JSON.stringify([b.personal, b.public, b.pending]);
 }
