@@ -1,7 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { assertContractRequest } from './contract';
+import type { PublicState } from '../src/shared/protocol';
 import { Client, rawSocket, wait } from './helpers';
 import { lastState, pick, play, quit, Rig, squareBoard, startAttempt } from './rig';
+import { magicSquares } from '../src/server/games/seeds';
 import { squareSolution } from './solvers';
 
 let rig: Rig;
@@ -147,5 +149,100 @@ describe('start ticket', () => {
     await a.sync();
     expect(JSON.stringify(a.messages)).not.toContain(ticket);
     expect(JSON.stringify(a.messages)).not.toContain('"ticket"');
+  });
+});
+
+async function startWith(c: Client, msg: object): Promise<PublicState> {
+  const p = c.nextState((s) => s.trial?.mine != null);
+  c.send({ t: 'start', ...msg });
+  return p;
+}
+
+describe('choosing the game and size', () => {
+  it('opens a 4x4 magic square and wins it', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    const s = await startWith(a, { game: 'magic-square', size: 4 });
+    expect(s.trial!.game).toBe('magic-square');
+    expect(s.trial!.size).toBe(4);
+    const board = squareBoard(s);
+    expect(board.size).toBe(4);
+    expect(board.fixed).toHaveLength(4);
+    const solution = magicSquares(4).find((g) => board.fixed.every((c) => g[c] === board.cells[c]));
+    expect(solution).toBeDefined();
+    const free = solution!.map((_, i) => i).filter((i) => !board.fixed.includes(i));
+    const won = a.nextState((st) => st.trial?.attempts[0]?.status === 'won');
+    await play(a, free.map((cell) => ({ cell, value: solution![cell] })));
+    await won;
+    const [req] = await rig.requestsFor(code, 1);
+    assertContractRequest(req);
+    expect(String(req?.seed).startsWith('4:')).toBe(true);
+    expect(req).toMatchObject({ mode: 'solo', result: { won: true } });
+  }, 30_000);
+
+  it('opens a 5x5 knight tour', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    const s = await startWith(a, { game: 'knight-tour', size: 5 });
+    expect(s.game).toBe('knight-tour');
+    expect(s.trial!.size).toBe(5);
+    expect(s.trial!.mine).toMatchObject({ game: 'knight-tour', size: 5 });
+    await quit(a);
+    const [req] = await rig.requestsFor(code, 1);
+    expect(String(req?.seed).startsWith('5:')).toBe(true);
+  });
+
+  it('refuses a size outside the message range or the game range', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    const err = a.next((m) => m.t === 'error');
+    a.send({ t: 'start', size: 9 });
+    expect(await err).toEqual({ t: 'error', reason: 'bad-message' });
+    await expectReject(a, { t: 'start', game: 'magic-square', size: 5 }, 'bad-move');
+    await expectReject(a, { t: 'start', game: 'knight-tour', size: 4 }, 'bad-move');
+    await a.sync();
+    expect(lastState(a).trial!.attempts).toEqual([]);
+    expect(lastState(a).trial!.mine).toBeNull();
+  });
+
+  it('gives a different seed on each start with the same game and size', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    for (let i = 0; i < 3; i++) {
+      await startWith(a, { game: 'knight-tour', size: 5 });
+      await quit(a);
+      await wait(3100);
+    }
+    const reqs = await rig.requestsFor(code, 3);
+    expect(reqs[1]!.seed).not.toBe(reqs[0]!.seed);
+    expect(reqs[2]!.seed).not.toBe(reqs[1]!.seed);
+  }, 40_000);
+
+  it('marks an attempt ranked only when it started with a ticket', async () => {
+    const code = await rig.create('solo');
+    const a = await rig.join(code, 'Ann');
+    await startWith(a, {});
+    expect(lastState(a).trial!.attempts.map((x) => x.ranked)).toEqual([false]);
+    await quit(a);
+    await wait(3100);
+    await startWith(a, { ticket: 'tkt' });
+    expect(lastState(a).trial!.attempts.map((x) => x.ranked)).toEqual([true]);
+    await quit(a);
+    await rig.requestsFor(code, 2);
+  }, 20_000);
+
+  it('ignores game and size in a normal room', async () => {
+    const code = await rig.create();
+    const a = await rig.join(code, 'Ann');
+    await pick(a, 'knight-tour');
+    const before = lastState(a).trial!;
+    const s = await startWith(a, { game: 'magic-square', size: 4 });
+    expect(s.game).toBe('knight-tour');
+    expect(s.trial!.game).toBe('knight-tour');
+    expect(s.trial!.round).toBe(before.round);
+    expect(s.trial!.size).toBe(before.size);
+    expect(s.trial!.mine).toMatchObject({ game: 'knight-tour', size: before.size });
+    await quit(a);
+    await rig.requestsFor(code, 1);
   });
 });

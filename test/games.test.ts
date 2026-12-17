@@ -12,7 +12,8 @@ import {
 } from '../src/shared/games/knight-tour';
 import { MAGIC_SQUARE_ID, formatSquareSeed, isMagic, lines, magicSum, parseSquareMove, parseSquareSeed } from '../src/shared/games/magic-square';
 import { applyTrialMove, newTrialBoard, trialEnd, trialProgress, trialScore, type TrialBoard } from '../src/shared/games/trials';
-import { loShuSymmetries, randomKnightSeed, randomSquareSeed, randomTrialSeed } from '../src/server/games/seeds';
+import { loShuSymmetries, magicSquares, randomKnightSeed, randomSquareSeed, randomTrialSeed } from '../src/server/games/seeds';
+import { parseClientMessage } from '../src/shared/protocol';
 import { randomInt } from '../src/server/random';
 import { knightTour, squareSolution, stuckPath } from './solvers';
 
@@ -325,3 +326,87 @@ describe('seeds', () => {
     }
   });
 });
+
+describe('sized seeds', () => {
+  it('magicSquares(4) lists 32 distinct magic squares', () => {
+    const all = magicSquares(4);
+    expect(all).toHaveLength(32);
+    expect(new Set(all.map((g) => g.join())).size).toBe(32);
+    for (const g of all) {
+      expect(isMagic(g, 4), g.join()).toBe(true);
+      expect([...g].sort((a, b) => a - b)).toEqual(Array.from({ length: 16 }, (_, i) => i + 1));
+    }
+  });
+  it('magicSquares(3) are exactly the Lo Shu symmetries and other sizes throw', () => {
+    expect(magicSquares(3)).toEqual(loShuSymmetries());
+    expect(() => magicSquares(5)).toThrow();
+  });
+  it('randomSquareSeed(4) fixes 4 cells taken from a 4x4 magic square', () => {
+    const solutions = magicSquares(4);
+    for (let i = 0; i < 300; i++) {
+      const seed = randomSquareSeed(4);
+      expect(seed.startsWith('4:'), seed).toBe(true);
+      const setup = parseSquareSeed(seed);
+      expect(setup, seed).not.toBeNull();
+      expect(setup!.size).toBe(4);
+      const fixed = setup!.fixed.flatMap((v, c) => (v === null ? [] : [c]));
+      expect(fixed, seed).toHaveLength(4);
+      expect(solutions.some((s) => fixed.every((c) => s[c] === setup!.fixed[c])), seed).toBe(true);
+    }
+  });
+  it('randomSquareSeed(3) keeps one fixed non-centre cell', () => {
+    for (let i = 0; i < 100; i++) {
+      const setup = parseSquareSeed(randomSquareSeed(3))!;
+      const fixed = setup.fixed.flatMap((v, c) => (v === null ? [] : [c]));
+      expect(setup.size).toBe(3);
+      expect(fixed).toHaveLength(1);
+      expect(fixed[0]).not.toBe(4);
+    }
+  });
+  it('randomTrialSeed passes the size through', () => {
+    expect(parseSquareSeed(randomTrialSeed(MAGIC_SQUARE_ID, 4))?.size).toBe(4);
+    expect(parseKnightSeed(randomTrialSeed(KNIGHT_TOUR_ID, 6))?.size).toBe(6);
+  });
+  for (const size of [5, 6, 7, 8]) {
+    it(`randomKnightSeed(${size}) has that size and a startable square`, () => {
+      for (let i = 0; i < 100; i++) {
+        const setup = parseKnightSeed(randomKnightSeed(size));
+        expect(setup).not.toBeNull();
+        expect(setup!.size).toBe(size);
+        expect(canStartTour(size, setup!.start)).toBe(true);
+      }
+    });
+  }
+});
+
+describe('parseClientMessage start', () => {
+  const ok = (m: object) => parseClientMessage(JSON.stringify(m));
+  it('keeps a valid game, size and ticket', () => {
+    expect(ok({ t: 'start' })).toEqual({ t: 'start' });
+    expect(ok({ t: 'start', game: 'magic-square', size: 4 })).toEqual({ t: 'start', game: 'magic-square', size: 4 });
+    expect(ok({ t: 'start', game: 'knight-tour' })).toEqual({ t: 'start', game: 'knight-tour' });
+    expect(ok({ t: 'start', size: 8, ticket: 'abc' })).toEqual({ t: 'start', size: 8, ticket: 'abc' });
+    expect(ok({ t: 'start', size: 3 })).toEqual({ t: 'start', size: 3 });
+  });
+  it('refuses a bad game, size or ticket', () => {
+    for (const bad of [
+      { game: 'three-in-a-row' },
+      { game: 'nope' },
+      { game: 5 },
+      { game: null },
+      { size: 2 },
+      { size: 9 },
+      { size: 4.5 },
+      { size: '5' },
+      { size: null },
+      { size: -4 },
+      { ticket: '' },
+      { ticket: 3 },
+      { game: 'magic-square', size: 9 },
+      { game: 'bad', ticket: 'abc' },
+    ]) {
+      expect(ok({ t: 'start', ...bad }), JSON.stringify(bad)).toBeNull();
+    }
+  });
+});
+
