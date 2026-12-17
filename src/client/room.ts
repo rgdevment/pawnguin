@@ -23,7 +23,6 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'game-over': 'La partida terminó. Empieza otra.',
   'bad-move': 'Esa jugada no vale.',
   'no-free-seat': 'Los dos asientos están ocupados.',
-  denied: 'La sala no aceptó esa jugada.',
 };
 
 const secondaryClass =
@@ -76,7 +75,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
       class:
         'flex aspect-square items-center justify-center rounded-2xl bg-white font-display text-5xl font-bold shadow-sm disabled:cursor-default sm:text-6xl',
       'aria-label': `Casilla ${i + 1}`,
-      onclick: () => connection.send({ t: 'move', move: { cell: i } }) || toast('Sin conexión. Reintentando…'),
+      onclick: () => connection.send({ t: 'move', move: { cell: i }, clientTime: Date.now() }) || toast('Sin conexión. Reintentando…'),
     }),
   );
   const seatButton = h('button', { type: 'button', class: secondaryClass });

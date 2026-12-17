@@ -9,7 +9,8 @@ import {
   type RejectReason,
   type ServerMessage,
 } from '../shared/protocol';
-import { reviewAttempt, type AnticheatEnv } from './anticheat';
+import type { AnticheatMove } from '../anticheat/contract';
+import { checkAttempt, type AnticheatEnv } from './anticheat';
 import { GAME_ID, SEATS, applyMove, initialBoard, parseMove, type BoardState, type RulesVerdict } from './games/three-in-a-row';
 import { randomId, randomToken, sha256Hex } from './random';
 
@@ -18,6 +19,7 @@ interface SocketTag {
 }
 
 interface RoomMeta {
+  id: string;
   code: string;
   createdAt: number;
 }
@@ -26,7 +28,16 @@ interface GameRecord {
   round: number;
   board: BoardState;
   moves: number;
+  startedAt: number;
   lastMoveAt: number | null;
+}
+
+interface MoveRow extends Record<string, SqlStorageValue> {
+  player_id: string;
+  seat: number;
+  payload: string;
+  at: number;
+  client_time: number | null;
 }
 
 interface PlayerRow extends Record<string, SqlStorageValue> {
@@ -51,18 +62,26 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
         name TEXT NOT NULL,
         joined_at INTEGER NOT NULL
       );
-      CREATE TABLE IF NOT EXISTS attempts (
+      CREATE TABLE IF NOT EXISTS moves (
         seq INTEGER PRIMARY KEY,
         at INTEGER NOT NULL,
+        client_time INTEGER,
         player_id TEXT NOT NULL,
+        seat INTEGER NOT NULL,
         game TEXT NOT NULL,
         round INTEGER NOT NULL,
         payload TEXT NOT NULL,
-        rules_ok INTEGER NOT NULL,
-        reason TEXT,
-        anticheat TEXT NOT NULL,
-        anticheat_reason TEXT,
-        accepted INTEGER NOT NULL
+        accepted INTEGER NOT NULL,
+        reason TEXT
+      );
+      CREATE TABLE IF NOT EXISTS reviews (
+        attempt_id TEXT PRIMARY KEY,
+        player_id TEXT NOT NULL,
+        round INTEGER NOT NULL,
+        verdict TEXT NOT NULL,
+        reasons TEXT NOT NULL,
+        source TEXT NOT NULL,
+        at INTEGER NOT NULL
       );
     `);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('{"t":"ping"}', '{"t":"pong"}'));
@@ -71,7 +90,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   async create(code: string): Promise<boolean> {
     if (this.meta()) return false;
     const kv = this.ctx.storage.kv;
-    kv.put<RoomMeta>('meta', { code, createdAt: Date.now() });
+    kv.put<RoomMeta>('meta', { id: `${code}-${randomId()}`, code, createdAt: Date.now() });
     kv.put<(string | null)[]>('seats', Array<string | null>(SEATS).fill(null));
     kv.put<GameRecord>('game', newGame(1));
     await this.touch();
@@ -119,7 +138,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   }
 
   private enqueue(task: () => Promise<void> | void): Promise<void> {
-    // Moves await the anticheat, so every message runs in order to keep validation and state in step.
+    // Hashing a token yields to other events, so messages run one at a time to keep state in step.
     const run = this.queue.then(task).catch((error: unknown) => console.error('room task failed', error));
     this.queue = run;
     return run;
@@ -137,7 +156,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     } else {
       const tag = ws.deserializeAttachment() as SocketTag | null;
       if (!tag) return this.fail(ws, 'hello-first');
-      if (msg.t === 'move') await this.move(ws, tag.playerId, msg.move);
+      if (msg.t === 'move') this.move(ws, tag.playerId, msg.move, msg.clientTime);
       else this.seatAction(ws, tag.playerId, msg.t);
     }
     await this.touch();
@@ -184,6 +203,9 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     const seats = this.seats();
     const seat = seats.indexOf(playerId);
 
+    if (action !== 'reset' && this.game().moves === 0) {
+      kv.put<GameRecord>('game', { ...this.game(), startedAt: Date.now() });
+    }
     if (action === 'sit') {
       if (seat >= 0) return this.broadcast();
       const free = seats.indexOf(null);
@@ -201,57 +223,84 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
     this.broadcast();
   }
 
-  private async move(ws: WebSocket, playerId: string, rawMove: unknown): Promise<void> {
+  private move(ws: WebSocket, playerId: string, rawMove: unknown, clientTime: number | undefined): void {
     const meta = this.meta();
     if (!meta) return;
     const game = this.game();
     const seat = this.seats().indexOf(playerId);
     const move = parseMove(rawMove);
     const at = Date.now();
-    const seq = this.lastSeq() + 1;
 
     let rules: RulesVerdict;
     if (seat < 0) rules = { ok: false, reason: 'not-seated' };
     else if (!move) rules = { ok: false, reason: 'bad-move' };
     else rules = applyMove(game.board, seat, move);
 
-    const review = await reviewAttempt(this.env, {
-      room: meta.code,
-      seq,
-      game: GAME_ID,
-      round: game.round,
-      playerId,
-      move: rawMove,
-      at,
-      rules: rules.ok ? { ok: true } : { ok: false, reason: rules.reason },
-    });
-    const accepted = rules.ok && review.verdict.allow;
-    const reason: RejectReason | null = !rules.ok ? rules.reason : review.verdict.allow ? null : 'denied';
-
     this.ctx.storage.sql.exec(
-      `INSERT INTO attempts (seq, at, player_id, game, round, payload, rules_ok, reason, anticheat, anticheat_reason, accepted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      seq,
+      `INSERT INTO moves (seq, at, client_time, player_id, seat, game, round, payload, accepted, reason)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      this.lastSeq() + 1,
       at,
+      clientTime ?? null,
       playerId,
+      seat,
       GAME_ID,
       game.round,
       JSON.stringify(rawMove ?? null),
       rules.ok ? 1 : 0,
-      reason,
-      review.source,
-      review.verdict.allow ? null : review.verdict.reason,
-      accepted ? 1 : 0,
+      rules.ok ? null : rules.reason,
     );
+    if (!rules.ok) return this.reject(ws, rules.reason);
 
-    if (!rules.ok || !accepted) return this.reject(ws, reason ?? 'denied');
-    this.ctx.storage.kv.put<GameRecord>('game', {
-      round: game.round,
-      board: rules.state,
-      moves: game.moves + 1,
-      lastMoveAt: at,
-    });
+    const next: GameRecord = { ...game, board: rules.state, moves: game.moves + 1, lastMoveAt: at };
+    this.ctx.storage.kv.put<GameRecord>('game', next);
     this.broadcast();
+    if (next.board.outcome) this.ctx.waitUntil(this.reviewRound(meta, next));
+  }
+
+  private async reviewRound(meta: RoomMeta, game: GameRecord): Promise<void> {
+    const rows = this.ctx.storage.sql
+      .exec<MoveRow>(
+        'SELECT player_id, seat, payload, at, client_time FROM moves WHERE round = ? AND accepted = 1 ORDER BY seq',
+        game.round,
+      )
+      .toArray();
+    const byPlayer = Map.groupBy(rows, (row) => row.player_id);
+    const outcome = game.board.outcome;
+
+    await Promise.all(
+      Array.from(byPlayer, async ([playerId, playerMoves]) => {
+        const attemptId = `${meta.id}.${game.round}.${playerId}`;
+        const timeMs = (playerMoves.at(-1)?.at ?? game.startedAt) - game.startedAt;
+        const won = outcome?.kind === 'win' ? playerMoves.some((m) => m.seat === outcome.seat) : undefined;
+        const moves = playerMoves.map((m): AnticheatMove => {
+          const entry: AnticheatMove = { move: JSON.parse(m.payload) as unknown, serverTime: m.at };
+          if (m.client_time !== null) entry.clientTime = m.client_time;
+          return entry;
+        });
+        const review = await checkAttempt(this.env, {
+          version: 1,
+          roomId: meta.id,
+          gameId: GAME_ID,
+          mode: 'room',
+          playerId,
+          attemptId,
+          startedAt: game.startedAt,
+          moves,
+          result: won === undefined ? { timeMs } : { won, timeMs },
+        });
+        this.ctx.storage.sql.exec(
+          'INSERT OR REPLACE INTO reviews (attempt_id, player_id, round, verdict, reasons, source, at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          attemptId,
+          playerId,
+          game.round,
+          review.response.verdict,
+          JSON.stringify(review.response.reasons),
+          review.source,
+          Date.now(),
+        );
+      }),
+    );
   }
 
   private publicState(): PublicState {
@@ -321,7 +370,7 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
   }
 
   private lastSeq(): number {
-    return this.ctx.storage.sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM attempts').one().seq ?? 0;
+    return this.ctx.storage.sql.exec<{ seq: number | null }>('SELECT MAX(seq) AS seq FROM moves').one().seq ?? 0;
   }
 
   private async touch(): Promise<void> {
@@ -330,5 +379,5 @@ export class Room extends DurableObject<Env & AnticheatEnv> {
 }
 
 function newGame(round: number): GameRecord {
-  return { round, board: initialBoard(), moves: 0, lastMoveAt: null };
+  return { round, board: initialBoard(), moves: 0, startedAt: Date.now(), lastMoveAt: null };
 }

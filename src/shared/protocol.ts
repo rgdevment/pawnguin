@@ -25,7 +25,7 @@ export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
   | { t: 'stand' }
-  | { t: 'move'; move: unknown }
+  | { t: 'move'; move: unknown; clientTime?: number }
   | { t: 'reset' };
 
 export type Mark = 0 | 1;
@@ -59,8 +59,7 @@ export type RejectReason =
   | 'occupied'
   | 'game-over'
   | 'bad-move'
-  | 'no-free-seat'
-  | 'denied';
+  | 'no-free-seat';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full';
 
@@ -92,8 +91,13 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'stand':
     case 'reset':
       return { t: msg['t'] };
-    case 'move':
+    case 'move': {
+      const clientTime = msg['clientTime'];
+      if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) {
+        return { t: 'move', move: msg['move'], clientTime };
+      }
       return { t: 'move', move: msg['move'] };
+    }
     default:
       return null;
   }

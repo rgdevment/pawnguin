@@ -1,55 +1,60 @@
-import type { RejectReason } from '../shared/protocol';
+import {
+  ANTICHEAT_TIMEOUT_MS,
+  EMPTY_ANTICHEAT_RESPONSE,
+  type AnticheatRequest,
+  type AnticheatResponse,
+} from '../anticheat/contract';
 
-export interface Attempt {
-  room: string;
-  seq: number;
-  game: string;
-  round: number;
-  playerId: string;
-  move: unknown;
-  at: number;
-  rules: { ok: true } | { ok: false; reason: RejectReason };
+export interface AnticheatEnv {
+  ANTICHEAT?: Fetcher;
 }
 
-export type AnticheatVerdict = { allow: true } | { allow: false; reason: string };
+export type ReviewSource = 'none' | 'service' | 'fallback';
 
-export interface Anticheat {
-  review(attempt: Attempt): Promise<AnticheatVerdict>;
-}
-
-export type ReviewSource = 'none' | 'service' | 'unavailable';
-
-export interface ReviewResult {
-  verdict: AnticheatVerdict;
+export interface Review {
+  response: AnticheatResponse;
   source: ReviewSource;
 }
 
-export const acceptAll: Anticheat = {
-  review: () => Promise.resolve({ allow: true }),
-};
+const MAX_REASONS = 20;
+const MAX_REASON_LENGTH = 200;
 
-export interface AnticheatEnv {
-  ANTICHEAT?: Anticheat;
-}
-
-export async function reviewAttempt(env: AnticheatEnv, attempt: Attempt): Promise<ReviewResult> {
+export async function checkAttempt(
+  env: AnticheatEnv,
+  request: AnticheatRequest,
+  timeoutMs = ANTICHEAT_TIMEOUT_MS,
+): Promise<Review> {
   const service = env.ANTICHEAT;
-  if (!service) return { verdict: await acceptAll.review(attempt), source: 'none' };
+  if (!service) return { response: EMPTY_ANTICHEAT_RESPONSE, source: 'none' };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const verdict = normalizeVerdict(await service.review(attempt));
-    if (verdict) return { verdict, source: 'service' };
-    console.error('anticheat answered with an unknown verdict');
+    const res = await service.fetch('https://anticheat/check', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(request),
+      signal: controller.signal,
+    });
+    const response = parseResponse(await res.json().catch(() => null));
+    if (response) return { response, source: 'service' };
+    console.error('anticheat answered without a valid verdict', res.status);
   } catch (error) {
     console.error('anticheat unavailable', error);
+  } finally {
+    clearTimeout(timer);
   }
-  // Fail open: the site keeps working when the private anticheat is down, and the attempt stays flagged.
-  return { verdict: { allow: true }, source: 'unavailable' };
+  // Never block a game: a missing, slow or broken anticheat falls back to the empty verdict.
+  return { response: EMPTY_ANTICHEAT_RESPONSE, source: 'fallback' };
 }
 
-function normalizeVerdict(value: unknown): AnticheatVerdict | null {
+export function parseResponse(value: unknown): AnticheatResponse | null {
   if (typeof value !== 'object' || value === null) return null;
-  const { allow, reason } = value as { allow?: unknown; reason?: unknown };
-  if (allow === true) return { allow: true };
-  if (allow === false) return { allow: false, reason: typeof reason === 'string' ? reason.slice(0, 200) : 'denied' };
-  return null;
+  const { verdict, reasons } = value as { verdict?: unknown; reasons?: unknown };
+  if (verdict !== 'ok' && verdict !== 'suspect' && verdict !== 'reject') return null;
+  if (!Array.isArray(reasons) || !reasons.every((r) => typeof r === 'string')) return null;
+  return {
+    verdict,
+    reasons: (reasons as string[]).slice(0, MAX_REASONS).map((r) => r.slice(0, MAX_REASON_LENGTH)),
+  };
 }

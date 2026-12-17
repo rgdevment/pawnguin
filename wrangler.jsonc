@@ -16,8 +16,6 @@
   "durable_objects": {
     "bindings": [{ "name": "ROOMS", "class_name": "Room" }]
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }]
-  // The anticheat lives in a private Worker. To use it, add a service binding:
-  //   "services": [{ "binding": "ANTICHEAT", "service": "<anticheat-worker>", "entrypoint": "Anticheat" }]
-  // Without it the room accepts every attempt that passes the game rules.
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Room"] }],
+  "services": [{ "binding": "ANTICHEAT", "service": "pawnguin-anticheat" }]
 }
