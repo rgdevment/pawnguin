@@ -10,6 +10,15 @@ The room is the authority. Every move is validated on the server and every accep
 
 "Play alone" opens a room for one player, where every attempt at the knight's tour or the magic square draws a new board.
 
+## Competitions
+
+With two or more people connected, the host can turn the game at hand into a competition. Everyone connected at that moment takes part, and it ends on a podium with 1st, 2nd and 3rd place, also between two.
+
+- **Race** (knight's tour, magic square): everyone plays the same board. Whoever finishes goes first, by time; then whoever got further: squares visited, or lines that add up. In the knight's tour, equal squares are ordered by time. An attempt the anticheat rejects has no place. The race ends when nobody connected is left to play, or when the host closes it.
+- **Knockout** (checkers, chess): the draw is random, some go straight to the second round when the numbers do not fit, and the matches of a round are played at the same time. After a draw there is a rematch with sides swapped; after a second one, whoever used less time goes on. A match has to start within 2 minutes: whoever is away loses it or, if both or neither are, whoever had to move first. Semifinal losers play for 3rd place. Leaving the knockout loses every match still to come.
+
+The rules are pure functions in `src/shared/competition/`; `src/server/competition.ts` ties them to a room.
+
 ## Stack
 
 - TypeScript (strict), Tailwind CSS and Vite for the web client
@@ -30,6 +39,8 @@ npm run typecheck
 Each room is one SQLite Durable Object, billed by rows written, so the room writes as little as it can. An attempt is one row: its accepted moves wait in the player's WebSocket attachment, which survives hibernation, and reach that row every 32 moves, when the attempt ends and when the socket closes. If the room restarts in between, the attempt goes back to its last saved move and stays replayable. A full 8×8 knight's tour writes 4 rows, start and verdict included; `test/writes.test.ts` fails above 6.
 
 A game of checkers or chess is one row for both players, written with the first move and then in the same way: every 32 moves between both, when a player's socket closes and at the end. Rejected moves and draw offers write nothing. No alarm watches the clocks: the room settles an expired one before handling any message, at the exact time it ran out, and every client sends `flag` when it sees a clock reach zero. A restart sends the game back to its last saved move, and the player to move gets back all the time since it. `npx wrangler dev --var DUEL_CLOCK_MS:15000` shortens both clocks to try it.
+
+A competition lives in the room's game record, which already gets written when a game is picked, so opening one costs that same row. A race adds one row when it ends, since its order comes from the attempts. A knockout adds one per game, written together with the game's own last row, and one per withdrawal or match nobody started. Each of its games takes a round number of its own, reserved when the draw is made. After a restart the bracket is as it was, games being played go back to their last saved move, and matches still to start get their 2 minutes again.
 
 ## Anticheat
 
