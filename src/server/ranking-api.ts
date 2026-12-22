@@ -47,10 +47,11 @@ export async function handleRankingApi(request: Request, env: RankingEnv): Promi
   const route = matches.find((r) => r.method === request.method);
   if (!route) return json({ error: 'method-not-allowed' }, 405);
   if (route.method === 'POST' && !isAdminRoute(pathname) && !sameOrigin(request)) return json({ error: 'bad-origin' }, 403);
-  if (route.limited) {
-    const key = `${pathname}:${request.headers.get('cf-connecting-ip') ?? 'local'}`;
-    if (!(await env.ACCOUNT_LIMITER.limit({ key })).success) return json({ error: 'rate-limited' }, 429);
-  }
+  const client = request.headers.get('cf-connecting-ip') ?? 'local';
+  const { success } = route.limited
+    ? await env.ACCOUNT_LIMITER.limit({ key: `${pathname}:${client}` })
+    : await env.LOOKUP_LIMITER.limit({ key: `ranking:${client}` });
+  if (!success) return json({ error: 'rate-limited' }, 429);
   return route.handler(request, env, route.pattern.exec(pathname)!.slice(1));
 }
 

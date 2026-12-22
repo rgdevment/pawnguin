@@ -18,9 +18,9 @@ export const DUMMY_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
 export const ADMIN = 'test-owner';
 export const HUMAN_SIGNALS = { webdriver: false, trustedClick: true };
 
-const limiter = (id: string) => ({ type: 'ratelimit', namespace_id: id, simple: { limit: 1_000_000, period: 60 } }) as const;
+const limiter = (id: string, limit = 1_000_000) => ({ type: 'ratelimit', namespace_id: id, simple: { limit, period: 60 } }) as const;
 
-export async function startRankingWorker(persist: string, options: { registry?: string; debugReviews?: boolean } = {}): Promise<TestWorker> {
+export async function startRankingWorker(persist: string, options: { registry?: string; debugReviews?: boolean; limit?: number } = {}): Promise<TestWorker> {
   const port = await freePort();
   const inspectorPort = await freePort();
   const worker = await startWorker({
@@ -29,8 +29,8 @@ export async function startRankingWorker(persist: string, options: { registry?: 
     bindings: {
       SEAT_GRACE_MS: { type: 'plain_text', value: '300' },
       CREATE_LIMITER: limiter('1001'),
-      LOOKUP_LIMITER: limiter('1002'),
-      ACCOUNT_LIMITER: limiter('1003'),
+      LOOKUP_LIMITER: limiter('1002', options.limit),
+      ACCOUNT_LIMITER: limiter('1003', options.limit),
       ACCOUNT_SECRET: { type: 'plain_text', value: 'test-account-secret' },
       TURNSTILE_SITE_KEY: { type: 'plain_text', value: '1x00000000000000000000AA' },
       TURNSTILE_SECRET: { type: 'plain_text', value: '1x0000000000000000000000000000000AA' },
