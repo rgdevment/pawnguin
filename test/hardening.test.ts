@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { ServerMessage } from '../src/shared/protocol';
-import { Client, createRoom, makePersistDir, removeDir, startTestWorker, rawSocket, wait, type TestWorker } from './helpers';
+import { Client, createRoom, makePersistDir, rateLimitWindow, removeDir, startTestWorker, rawSocket, wait, type TestWorker } from './helpers';
 
 let tw: TestWorker; // limiters lifted
 let limited: TestWorker; // production limiter values
@@ -32,22 +32,26 @@ describe('HTTP rate limits (production values)', () => {
   const create = (ip: string) => fetch(`${limited.origin}/api/rooms`, { method: 'POST', headers: { 'cf-connecting-ip': ip } });
 
   it('allows 10 creates per minute per IP and answers 429 rate-limited on the 11th', async () => {
+    const windowEnd = await rateLimitWindow(5_000);
     for (let i = 0; i < 10; i++) expect((await create('203.0.113.1')).status, `create ${i + 1}`).toBe(201);
     const res = await create('203.0.113.1');
+    expect(Date.now(), 'burst outlived its rate-limit window').toBeLessThan(windowEnd);
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: 'rate-limited' });
     // Another IP is unaffected.
     expect((await create('203.0.113.2')).status).toBe(201);
-  });
+  }, 60_000);
 
   it('limits lookups to 300 per minute per IP', async () => {
     const get = (ip: string) => fetch(`${limited.origin}/api/rooms/ZZZZ`, { headers: { 'cf-connecting-ip': ip } });
+    const windowEnd = await rateLimitWindow(20_000);
     for (let i = 0; i < 300; i++) expect((await get('203.0.113.50')).status, `lookup ${i + 1}`).toBe(404);
     const res = await get('203.0.113.50');
+    expect(Date.now(), 'burst outlived its rate-limit window').toBeLessThan(windowEnd);
     expect(res.status).toBe(429);
     expect(await res.json()).toEqual({ error: 'rate-limited' });
     expect((await get('203.0.113.51')).status).toBe(404);
-  });
+  }, 60_000);
 });
 
 describe('bad percent-encoding', () => {

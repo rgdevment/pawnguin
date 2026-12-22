@@ -61,6 +61,13 @@ export async function startTestWorker(
   return { worker, origin, persist, stop: () => worker.dispose() };
 }
 
+export async function rateLimitWindow(budgetMs: number): Promise<number> {
+  // Miniflare resets its counters on each wall-clock minute, so a burst must not cross one.
+  const left = 60_000 - (Date.now() % 60_000);
+  if (left < budgetMs) await wait(left + 500);
+  return (Math.floor(Date.now() / 60_000) + 1) * 60_000;
+}
+
 export function removeDir(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
 }
