@@ -91,7 +91,7 @@ export function clockOf(duel: DuelRow, log: readonly LogEntry[], now: number): D
   );
 }
 
-function resultsOf(duel: DuelRow, outcome: DuelOutcome, clock: DuelClock): [PlayerResult, PlayerResult] {
+export function resultsOf(duel: DuelRow, outcome: DuelOutcome, clock: DuelClock): [PlayerResult, PlayerResult] {
   return playerResults(outcome, playersOf(duel), clock.spentMs);
 }
 

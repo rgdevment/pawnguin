@@ -1,4 +1,5 @@
-import { DUEL_GAME_IDS, type DuelGameId, type DuelOutcome, type PublicDuelBoard } from './games/duels';
+import type { KnockoutState } from './competition/knockout';
+import { DUEL_GAME_IDS, isDuelGame, type DuelGameId, type DuelOutcome, type PublicDuelBoard } from './games/duels';
 import { KNIGHT_TOUR_ID } from './games/knight-tour';
 import { MAGIC_SQUARE_ID } from './games/magic-square';
 import { isTrialGame, type TrialBoard, type TrialGameId } from './games/trials';
@@ -33,18 +34,29 @@ export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId | DuelGameId;
 export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, ...DUEL_GAME_IDS, THREE_IN_A_ROW_ID];
 
 export type RoomMode = 'room' | 'solo';
+export type CompetitionFormat = 'race' | 'knockout';
+
+export function formatFor(game: GameId): CompetitionFormat | null {
+  if (isTrialGame(game)) return 'race';
+  return isDuelGame(game) ? 'knockout' : null;
+}
 
 export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
   | { t: 'stand' }
-  | { t: 'move'; move: unknown; clientTime?: number }
+  // `round` is the game for two it was made in.
+  | { t: 'move'; move: unknown; clientTime?: number; round?: number }
   | { t: 'reset' }
   | { t: 'pick'; game: GameId }
   | { t: 'start'; ticket?: string; game?: TrialGameId; size?: number }
   | { t: 'quit' }
   | { t: 'draw' }
-  | { t: 'flag' };
+  | { t: 'flag' }
+  | { t: 'compete'; game: GameId }
+  | { t: 'close' }
+  | { t: 'withdraw' }
+  | { t: 'watch'; match: number };
 
 export type Mark = 0 | 1;
 export type Outcome = { kind: 'win'; seat: Mark; line: readonly number[] } | { kind: 'draw' };
@@ -73,6 +85,9 @@ export interface PublicAttempt {
   timeMs: number | null;
   done: number;
   total: number;
+  // What a race ranks by: squares visited, or lines that add up.
+  reach: number;
+  goal: number;
   voided: boolean;
   ranked: boolean;
 }
@@ -99,6 +114,11 @@ export interface PublicDuel {
   results: readonly PlayerResult[] | null;
 }
 
+export type PublicCompetition =
+  | { format: 'race'; entrants: string[]; closed: boolean }
+  // `live` are the matches being played and `match` the one whose game goes in `duel` for this player.
+  | { format: 'knockout'; state: KnockoutState; live: number[]; match: number | null };
+
 export interface PublicState {
   code: string;
   mode: RoomMode;
@@ -110,6 +130,7 @@ export interface PublicState {
   board: PublicBoard | null;
   trial: PublicTrial | null;
   duel: PublicDuel | null;
+  competition: PublicCompetition | null;
 }
 
 export type RejectReason =
@@ -129,7 +150,11 @@ export type RejectReason =
   | 'move-limit'
   | 'too-soon'
   | 'must-capture'
-  | 'not-started';
+  | 'not-started'
+  | 'too-few-players'
+  | 'no-match'
+  | 'not-in-competition'
+  | 'competition-over';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
@@ -163,6 +188,8 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'quit':
     case 'draw':
     case 'flag':
+    case 'close':
+    case 'withdraw':
       return { t: msg['t'] };
     case 'start': {
       const { ticket, game, size } = msg;
@@ -181,16 +208,27 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
       }
       return start;
     }
+    case 'compete': {
+      const game = msg['game'];
+      return GAME_IDS.includes(game as GameId) && formatFor(game as GameId) ? { t: 'compete', game: game as GameId } : null;
+    }
+    case 'watch': {
+      const match = msg['match'];
+      return typeof match === 'number' && Number.isInteger(match) && match >= 0 ? { t: 'watch', match } : null;
+    }
     case 'pick': {
       const game = msg['game'];
       return GAME_IDS.includes(game as GameId) ? { t: 'pick', game: game as GameId } : null;
     }
     case 'move': {
-      const clientTime = msg['clientTime'];
-      if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) {
-        return { t: 'move', move: msg['move'], clientTime };
+      const { move, clientTime, round } = msg;
+      const parsed: Extract<ClientMessage, { t: 'move' }> = { t: 'move', move };
+      if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) parsed.clientTime = clientTime;
+      if (round !== undefined) {
+        if (typeof round !== 'number' || !Number.isSafeInteger(round)) return null;
+        parsed.round = round;
       }
-      return { t: 'move', move: msg['move'] };
+      return parsed;
     }
     default:
       return null;

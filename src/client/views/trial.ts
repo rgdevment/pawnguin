@@ -1,6 +1,9 @@
 import type { PublicAttempt, PublicState, PublicTrial } from '../../shared/protocol';
 import type { TrialBoard } from '../../shared/games/trials';
+import { raceStandings } from '../../shared/competition/race';
 import { h } from '../dom';
+import { playersLookup } from './competitors';
+import { raceView } from './race';
 import { colorOf, darkClass, nameOf, primaryClass, secondaryClass, type GameView, type ViewContext } from './types';
 
 export interface TrialBoardView {
@@ -46,6 +49,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
   const list = h('ul', { class: 'flex flex-col gap-2' });
   const roundButton = h('button', { type: 'button', class: darkClass }, 'Nueva ronda');
   roundButton.addEventListener('click', () => ctx.send({ t: state?.mode === 'solo' ? 'start' : 'reset' }));
+  const race = raceView(ctx);
   const listHeading = h('h2', { class: 'font-display text-xl font-semibold' }, spec.listTitle);
   const roundHint = h('p', { class: 'text-sm text-muted' });
 
@@ -69,6 +73,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
       { class: 'flex flex-col gap-3', 'aria-label': spec.listTitle },
       listHeading,
       list,
+      race.el,
       roundButton,
       roundHint,
     ),
@@ -87,25 +92,41 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     const solo = next.mode === 'solo';
     subtitle.textContent = solo ? `A solas · tablero de ${trial.size}×${trial.size}, nuevo en cada intento` : spec.subtitle(trial);
     startHint.textContent = spec.startHint(trial);
-    startPanel.hidden = mine !== undefined;
     playPanel.hidden = mine === undefined || trial.mine === null;
     if (mine && trial.mine) boardView.render(trial.mine, mine.status === 'playing');
     quitButton.hidden = mine?.status !== 'playing';
     ending.textContent = mine && mine.status !== 'playing' ? spec.ending(mine) + (mine.voided ? ' Este intento no es válido.' : '') : '';
 
     const isHost = next.host === me;
-    listHeading.hidden = solo;
-    list.hidden = solo;
+    const racing = next.competition?.format === 'race' ? next.competition : null;
+    startPanel.hidden = mine !== undefined || (racing?.closed ?? false);
+    listHeading.hidden = solo || racing !== null;
+    list.hidden = solo || racing !== null;
+    race.el.hidden = racing === null;
     roundButton.textContent = solo ? 'Otro intento' : 'Nueva ronda';
-    roundButton.hidden = solo ? mine === undefined || mine.status === 'playing' : !isHost;
+    roundButton.hidden = solo ? mine === undefined || mine.status === 'playing' : !isHost || racing !== null;
     roundHint.textContent = solo
       ? ''
       : isHost
         ? 'Abre otra ronda con un tablero nuevo cuando todos terminen.'
         : `${nameOf(next, next.host)} abre la próxima ronda.`;
-    roundHint.hidden = solo;
-    renderList(next, trial);
+    roundHint.hidden = solo || racing !== null;
+    if (racing) renderRace(next, trial, racing);
+    else renderList(next, trial);
     tick();
+  }
+
+  function renderRace(next: PublicState, trial: PublicTrial, { entrants, closed }: { entrants: string[]; closed: boolean }): void {
+    live = [];
+    const startedAt = new Map(trial.attempts.map((a) => [a.playerId, a.startedAt]));
+    const online = new Set(next.players.filter((p) => p.online).map((p) => p.id));
+    race.render({
+      game: trial.game,
+      phase: closed ? 'over' : trial.attempts.length === 0 ? 'waiting' : 'running',
+      standings: raceStandings(trial.game, trial.attempts).map((s) => ({ ...s, startedAt: startedAt.get(s.run.playerId) ?? next.now })),
+      waiting: closed ? [] : entrants.filter((id) => online.has(id) && !startedAt.has(id)),
+      lookup: playersLookup(next, me),
+    });
   }
 
   function renderList(next: PublicState, trial: PublicTrial): void {
@@ -147,6 +168,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     if (!trial) return;
     const now = ctx.serverNow();
     for (const entry of live) entry.el.textContent = formatTime(now - entry.startedAt);
+    race.tick();
     const mine = myAttempt(trial);
     clock.textContent = !mine ? '00:00' : mine.status === 'playing' ? formatTime(now - mine.startedAt) : formatTime(mine.timeMs ?? 0);
   }
