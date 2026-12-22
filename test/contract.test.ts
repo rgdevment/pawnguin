@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { checkAttempt, parseResponse } from '../src/server/anticheat';
 import type { AnticheatRequest } from '../src/anticheat/contract';
-import { assertContractRequest } from './contract';
+import { assertContractRequest, assertDuelPair } from './contract';
 
 interface Fixture {
   requests: { name: string; body: AnticheatRequest }[];
@@ -14,8 +14,8 @@ const clone = <T>(v: T): T => structuredClone(v);
 const byName = (name: string) => fixture.requests.find((r) => r.name.startsWith(name))!.body;
 
 describe('anticheat contract fixture', () => {
-  it('has requests for both games and every verdict', () => {
-    expect(new Set(fixture.requests.map((r) => r.body.gameId))).toEqual(new Set(['knight-tour', 'magic-square']));
+  it('has requests for every reviewed game and every verdict', () => {
+    expect(new Set(fixture.requests.map((r) => r.body.gameId))).toEqual(new Set(['knight-tour', 'magic-square', 'chess', 'checkers']));
     expect(fixture.responses.map((r) => (r.body as { verdict: string }).verdict).sort()).toEqual(['ok', 'reject', 'reject', 'suspect']);
   });
 
@@ -47,7 +47,8 @@ describe('assertContractRequest', () => {
     ['unknown mode', (r) => void (r['mode'] = 'party')],
     ['extra key', (r) => void (r['extra'] = 1)],
     ['missing seed', (r) => void delete r['seed']],
-    ['unknown game', (r) => void (r['gameId'] = 'chess')],
+    ['unknown game', (r) => void (r['gameId'] = 'go')],
+    ['a trial sent as a game for two', (r) => void (r['gameId'] = 'chess')],
     ['bad seed', (r) => void (r['seed'] = '4:a1')],
     ['fractional startedAt', (r) => void (r['startedAt'] = 1.5)],
     ['server time before start', (r) => void (r['moves'][0].serverTime = r['startedAt'] - 1)],
@@ -103,5 +104,43 @@ describe('assertContractRequest', () => {
     const r = clone(byName('knight-tour stuck')) as unknown as Record<string, any>;
     r['result'].won = true;
     expect(() => assertContractRequest(r)).toThrow();
+  });
+});
+
+describe('assertContractRequest for games for two', () => {
+  it('replays the two sides of a checkmate together', () => {
+    assertDuelPair(byName('chess lost'), byName('chess won'));
+  });
+
+  const mutations: [string, string, (r: Record<string, any>) => void][] = [
+    ['a seed', 'chess won', (r) => void (r['seed'] = 'x')],
+    ['solo mode', 'chess won', (r) => void (r['mode'] = 'solo')],
+    ['a ply of the other player', 'chess won', (r) => void (r['moves'][1].move.ply = 2)],
+    ['a skipped turn', 'chess won', (r) => void (r['moves'][1].move.ply = 5)],
+    ['ply 0 after the start', 'chess lost', (r) => void (r['moves'][0].serverTime += 1)],
+    ['a move as players read it', 'chess won', (r) => void (r['moves'][0].move.move = 'e5')],
+    ['a mixed checkers path', 'checkers', (r) => void (r['moves'][1].move.move = 'd4xf6-g7')],
+    ['a move without ply', 'checkers', (r) => void delete r['moves'][0].move.ply],
+    ['wrong timeMs', 'chess won', (r) => void (r['result'].timeMs += 1)],
+    ['a won draw', 'chess drawn', (r) => void (r['result'].won = true)],
+    ['draw: false', 'chess won', (r) => void (r['result'].draw = false)],
+    ['a score', 'checkers', (r) => void (r['result'].score = 1)],
+  ];
+  for (const [name, fixtureName, mutate] of mutations) {
+    it(`rejects: ${name}`, () => {
+      const r = clone(byName(fixtureName)) as unknown as Record<string, any>;
+      assertContractRequest(r);
+      mutate(r);
+      expect(() => assertContractRequest(r)).toThrow();
+    });
+  }
+
+  it('rejects a pair with a gap or with two winners', () => {
+    const gap = clone(byName('chess lost'));
+    gap.moves.pop();
+    expect(() => assertDuelPair(gap, byName('chess won'))).toThrow();
+    const both = clone(byName('chess lost'));
+    both.result.won = true;
+    expect(() => assertDuelPair(both, byName('chess won'))).toThrow();
   });
 });

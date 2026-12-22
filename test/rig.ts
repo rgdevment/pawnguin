@@ -18,15 +18,21 @@ export class Rig {
   readonly open: Client[] = [];
   private readonly dirs = [makePersistDir(), makePersistDir(), makePersistDir()];
 
+  constructor(private readonly options: { duelClockMs?: number } = {}) {}
+
+  private startRoom(): Promise<TestWorker> {
+    return startTestWorker(this.dirs[1]!, 'wrangler.jsonc', this.dirs[2], this.options);
+  }
+
   async start(): Promise<this> {
     this.fake = await startTestWorker(this.dirs[0]!, 'test/fixtures/anticheat/wrangler.jsonc', this.dirs[2]);
-    this.room = await startTestWorker(this.dirs[1]!, 'wrangler.jsonc', this.dirs[2]);
+    this.room = await this.startRoom();
     return this;
   }
 
   async restartRoom(): Promise<void> {
     await this.room.stop();
-    this.room = await startTestWorker(this.dirs[1]!, 'wrangler.jsonc', this.dirs[2]);
+    this.room = await this.startRoom();
   }
 
   async stop(): Promise<void> {

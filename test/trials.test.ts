@@ -204,7 +204,7 @@ describe('host and picking', () => {
     expect(three.board).not.toBeNull();
 
     const bad = a.next((m) => m.t === 'error');
-    a.send({ t: 'pick', game: 'chess' });
+    a.send({ t: 'pick', game: 'go' });
     expect(await bad).toEqual({ t: 'error', reason: 'bad-message' });
 
     const moved = b.nextState((s) => s.host === b.playerId);
