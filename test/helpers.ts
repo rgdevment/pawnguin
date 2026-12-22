@@ -30,7 +30,7 @@ export function makePersistDir(): string {
 export async function startTestWorker(
   persist: string,
   config = 'wrangler.jsonc', registry = join(persist, 'registry'),
-  options: { productionLimits?: boolean; seatGraceMs?: number; debugReviews?: boolean } = {},
+  options: { productionLimits?: boolean; seatGraceMs?: number; debugReviews?: boolean; duelClockMs?: number } = {},
 ): Promise<TestWorker> {
   const port = await freePort();
   const inspectorPort = await freePort();
@@ -45,6 +45,7 @@ export async function startTestWorker(
       : {
           bindings: {
             SEAT_GRACE_MS: { type: 'plain_text', value: String(options.seatGraceMs ?? 300) },
+            ...(options.duelClockMs === undefined ? {} : { DUEL_CLOCK_MS: { type: 'plain_text', value: String(options.duelClockMs) } }),
             ...(options.debugReviews === false ? {} : { DEBUG_REVIEWS: { type: 'plain_text', value: '1' } }),
             ...(options.productionLimits
               ? {}

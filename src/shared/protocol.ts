@@ -1,6 +1,8 @@
+import { DUEL_GAME_IDS, type DuelGameId, type DuelOutcome, type PublicDuelBoard } from './games/duels';
 import { KNIGHT_TOUR_ID } from './games/knight-tour';
 import { MAGIC_SQUARE_ID } from './games/magic-square';
 import { isTrialGame, type TrialBoard, type TrialGameId } from './games/trials';
+import type { PlayerResult, Seat } from './games/two-player';
 
 export const MAX_MESSAGE_BYTES = 2048;
 export const MAX_NAME_LENGTH = 24;
@@ -27,8 +29,8 @@ export function cleanName(input: unknown): string | null {
 }
 
 export const THREE_IN_A_ROW_ID = 'three-in-a-row';
-export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId;
-export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, THREE_IN_A_ROW_ID];
+export type GameId = typeof THREE_IN_A_ROW_ID | TrialGameId | DuelGameId;
+export const GAME_IDS: readonly GameId[] = [KNIGHT_TOUR_ID, MAGIC_SQUARE_ID, ...DUEL_GAME_IDS, THREE_IN_A_ROW_ID];
 
 export type RoomMode = 'room' | 'solo';
 
@@ -40,7 +42,9 @@ export type ClientMessage =
   | { t: 'reset' }
   | { t: 'pick'; game: GameId }
   | { t: 'start'; ticket?: string; game?: TrialGameId; size?: number }
-  | { t: 'quit' };
+  | { t: 'quit' }
+  | { t: 'draw' }
+  | { t: 'flag' };
 
 export type Mark = 0 | 1;
 export type Outcome = { kind: 'win'; seat: Mark; line: readonly number[] } | { kind: 'draw' };
@@ -81,6 +85,20 @@ export interface PublicTrial {
   mine: TrialBoard | null;
 }
 
+// Before the first move `players` are the seats; from then on, whoever started the game.
+export interface PublicDuel {
+  round: number;
+  players: readonly [string | null, string | null];
+  board: PublicDuelBoard;
+  plies: number;
+  recent: string[];
+  // Time left at the state's `now`; while running, it goes down for the seat to move.
+  clock: { limitMs: number; leftMs: readonly [number, number]; running: boolean };
+  drawOffer: Seat | null;
+  outcome: DuelOutcome | null;
+  results: readonly PlayerResult[] | null;
+}
+
 export interface PublicState {
   code: string;
   mode: RoomMode;
@@ -91,6 +109,7 @@ export interface PublicState {
   seats: (string | null)[];
   board: PublicBoard | null;
   trial: PublicTrial | null;
+  duel: PublicDuel | null;
 }
 
 export type RejectReason =
@@ -108,7 +127,9 @@ export type RejectReason =
   | 'already-played'
   | 'fixed-cell'
   | 'move-limit'
-  | 'too-soon';
+  | 'too-soon'
+  | 'must-capture'
+  | 'not-started';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
@@ -140,6 +161,8 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'stand':
     case 'reset':
     case 'quit':
+    case 'draw':
+    case 'flag':
       return { t: msg['t'] };
     case 'start': {
       const { ticket, game, size } = msg;

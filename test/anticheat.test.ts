@@ -99,6 +99,21 @@ describe('anticheat service binding (end to end)', () => {
     expect(rb.result).toEqual({ won: false, timeMs: times[3]! - rb.startedAt });
   });
 
+  it('sends a draw as not won by either player', async () => {
+    await control('/_reset');
+    const { a, b } = await table();
+    let last = 0;
+    for (const [i, cell] of [0, 1, 2, 4, 3, 5, 7, 6, 8].entries()) {
+      (i % 2 === 0 ? a : b).send({ t: 'move', move: { cell } });
+      last = (await b.nextState((s) => s.board!.cells[cell] !== null)).board!.lastMoveAt!;
+    }
+    const reqs = await waitForRequests(2);
+    const ra = reqs.find((r) => r.body.playerId === a.playerId)!.body;
+    const rb = reqs.find((r) => r.body.playerId === b.playerId)!.body;
+    expect(ra.result).toEqual({ won: false, draw: true, timeMs: last - ra.startedAt });
+    expect(rb.result).toMatchObject({ won: false, draw: true });
+  });
+
   it('does not review rejected moves or unfinished rounds', async () => {
     await control('/_reset');
     const { a, b } = await table();

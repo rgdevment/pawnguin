@@ -424,6 +424,145 @@
           "timeMs": 4300
         }
       }
+    },
+    {
+      "name": "chess lost by checkmate",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "chess",
+        "playerId": "p1aaaaaaaaaa",
+        "attemptId": "K7QX-abcdefgh2345.4.p1aaaaaaaaaa",
+        "moves": [
+          {
+            "move": {
+              "ply": 0,
+              "move": "f2f3"
+            },
+            "serverTime": 1797000000000
+          },
+          {
+            "move": {
+              "ply": 2,
+              "move": "g2g4"
+            },
+            "serverTime": 1797000005100,
+            "clientTime": 1797000005060
+          }
+        ],
+        "result": {
+          "won": false,
+          "timeMs": 5100
+        }
+      }
+    },
+    {
+      "name": "chess won by checkmate",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "chess",
+        "playerId": "p2bbbbbbbbbb",
+        "attemptId": "K7QX-abcdefgh2345.4.p2bbbbbbbbbb",
+        "moves": [
+          {
+            "move": {
+              "ply": 1,
+              "move": "e7e5"
+            },
+            "serverTime": 1797000002300,
+            "clientTime": 1797000002260
+          },
+          {
+            "move": {
+              "ply": 3,
+              "move": "d8h4"
+            },
+            "serverTime": 1797000006900
+          }
+        ],
+        "result": {
+          "won": true,
+          "timeMs": 6900
+        }
+      }
+    },
+    {
+      "name": "chess drawn by agreement",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "chess",
+        "playerId": "p1aaaaaaaaaa",
+        "attemptId": "K7QX-abcdefgh2345.5.p1aaaaaaaaaa",
+        "moves": [
+          {
+            "move": {
+              "ply": 0,
+              "move": "e2e4"
+            },
+            "serverTime": 1797000000000
+          },
+          {
+            "move": {
+              "ply": 2,
+              "move": "g1f3"
+            },
+            "serverTime": 1797000007400
+          },
+          {
+            "move": {
+              "ply": 4,
+              "move": "f1b5"
+            },
+            "serverTime": 1797000015200
+          }
+        ],
+        "result": {
+          "won": false,
+          "draw": true,
+          "timeMs": 15200
+        }
+      }
+    },
+    {
+      "name": "checkers won by resignation with a capture",
+      "body": {
+        "version": 1,
+        "roomId": "K7QX-abcdefgh2345",
+        "mode": "room",
+        "startedAt": 1797000000000,
+        "gameId": "checkers",
+        "playerId": "p1aaaaaaaaaa",
+        "attemptId": "K7QX-abcdefgh2345.6.p1aaaaaaaaaa",
+        "moves": [
+          {
+            "move": {
+              "ply": 0,
+              "move": "c3-d4"
+            },
+            "serverTime": 1797000000000
+          },
+          {
+            "move": {
+              "ply": 2,
+              "move": "d4xf6"
+            },
+            "serverTime": 1797000008100,
+            "clientTime": 1797000008060
+          }
+        ],
+        "result": {
+          "won": true,
+          "timeMs": 8100
+        }
+      }
     }
   ],
   "responses": [
