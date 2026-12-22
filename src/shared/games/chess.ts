@@ -355,6 +355,10 @@ function repetitionKey(pos: Pos, moves: readonly ChessMove[]): string {
   return `${pos.cells.join('')}${pos.turn}${pos.castling}${capturable ? ep : ''}`;
 }
 
+export function hasMoreThanKing(board: string, seat: Seat): boolean {
+  return Array.from(board).some((piece) => colorOf(piece) === seat && piece.toLowerCase() !== 'k');
+}
+
 export function insufficientMaterial(board: string): boolean {
   const minors: { kind: string; square: number }[] = [];
   for (let square = 0; square < 64; square++) {
