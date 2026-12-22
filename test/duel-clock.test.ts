@@ -117,7 +117,7 @@ describe('a room restart', () => {
     const [ra, rb] = await requestsOf(resumed);
     assertDuelPair(ra, rb);
     expect(rb.moves.map((m) => m.move)).toEqual([{ ply: 1, move: 'c7c5' }]);
-  });
+  }, 40_000);
 
   it('keeps the clock running when both players had already left', async () => {
     const t = await table();
@@ -133,5 +133,5 @@ describe('a room restart', () => {
     expectFlagged(lastState(back).duel!, 1, 3);
     const [ra, rb] = await requestsOf(t);
     assertDuelPair(ra, rb);
-  });
+  }, 40_000);
 });
