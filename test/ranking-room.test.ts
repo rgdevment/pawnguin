@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { AnticheatRequest } from '../src/anticheat/contract';
 import { magicSquares } from '../src/server/games/seeds';
-import type { BoardKey } from '../src/shared/boards';
+import { sizedBoard, type BoardKey } from '../src/shared/boards';
 import { knightTargets, squareName } from '../src/shared/games/knight-tour';
 import type { TrialGameId } from '../src/shared/games/trials';
 import type { PublicAttempt, PublicState } from '../src/shared/protocol';
@@ -199,7 +199,8 @@ describe('a solo attempt in a real room reaches the ranking', () => {
     const p = await account();
     const ticket = await api.ticket(p.cookie, 'knight-tour');
     const { c } = await enter('room');
-    await pick(c, 'knight-tour');
+    // Rooms draw the size at random and 7x7 has no board, so draw again until it is a ranked one.
+    while (!sizedBoard('knight-tour', (await pick(c, 'knight-tour')).trial!.size));
     const state = await start(c, 'knight-tour', 5, ticket);
     const board = `knight-tour-${state.trial!.size}`;
     const attempt = await jumpThenQuit(c, 3);
