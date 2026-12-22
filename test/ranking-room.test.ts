@@ -126,6 +126,13 @@ describe('a solo attempt in a real room reaches the ranking', () => {
     await expectNothing(KNIGHT, p);
   });
 
+  it('records nothing for a knight tour given up before the first move', async () => {
+    const p = await account();
+    const { code } = await knightRun(await api.ticket(p.cookie, 'knight-tour'), 0);
+    expect(await reviewed(code)).toMatchObject({ verdict: 'ok', source: 'service' });
+    await expectNothing(KNIGHT, p);
+  });
+
   it('records nothing for an abandoned magic square', async () => {
     const p = await account();
     const { code, c } = await enter();

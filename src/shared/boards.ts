@@ -53,7 +53,8 @@ export function markFrom(result: AnticheatResult | null | undefined): Mark | nul
   const score = Number.isSafeInteger(result.score) && result.score! >= 0 && result.score! <= MAX_SCORE ? result.score! : null;
   const timeMs = result.timeMs;
   if (!Number.isSafeInteger(timeMs) || timeMs! < 0 || timeMs! > MAX_TIME_MS) return null;
-  if (!won && score === null) return null;
+  // Giving up before the first move leaves no mark: the start square already counts as one.
+  if (!won && (score === null || timeMs === 0)) return null;
   return { won, score, timeMs: timeMs! };
 }
 

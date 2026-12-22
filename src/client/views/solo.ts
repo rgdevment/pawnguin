@@ -190,7 +190,7 @@ export function soloView(ctx: ViewContext): GameView {
           );
     const go = h(
       'button',
-      { type: 'button', class: primaryClass },
+      { type: 'button', class: primaryClass, 'data-key': 'start' },
       rankedReady ? 'Seguir al intento con ranking' : choice.ranked ? 'Jugar como práctica, sin ranking' : `Empezar práctica · ${game.name} ${choice.size}×${choice.size}`,
     );
     go.addEventListener('click', () => void start());

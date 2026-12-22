@@ -44,7 +44,10 @@ export function renderRecords(root: HTMLElement): () => void {
     const local = localMarks();
     const cards = res.body.boards.flatMap(({ board, personal, public: pub, rank, inReview, pendingAt }): Card[] => {
       const practice = local[board];
-      if (practice && isBetter(practice, personal)) return [localCard(board, practice)];
+      if (practice && isBetter(practice, personal)) {
+        const card = localCard(board, practice);
+        return [rank && pub ? { ...card, note: `${card.note} · ${ordinal(rank)} del ranking con ${formatMark(pub)}` } : card];
+      }
       if (!personal) return [];
       const personalInReview = pendingAt !== null && personal.at === pendingAt;
       const note = personalInReview ? 'en revisión' : rank && pub ? `${ordinal(rank)} del ranking` : inReview ? 'en revisión' : 'solo práctica';

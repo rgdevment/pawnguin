@@ -5,7 +5,24 @@ import type { MyBoardRecords } from './ranking-page';
 import { mountTurnstile, type TurnstileWidget } from './turnstile';
 import { GAME_LABELS, boardSize, formatMark, ordinal, primaryClass } from './ui';
 
-const snapshots = new Map<BoardKey, MyBoardRecords | null>();
+const snapshotKey = (board: BoardKey) => `pawnguin:before:${board}`;
+
+// In sessionStorage so a reload in the middle of an attempt still knows what changed.
+function saveSnapshot(board: BoardKey, before: MyBoardRecords | null): void {
+  try {
+    sessionStorage.setItem(snapshotKey(board), JSON.stringify(before));
+  } catch {
+    // Storage blocked: the result shows the current mark instead of what changed.
+  }
+}
+
+function savedSnapshot(board: BoardKey): MyBoardRecords | null {
+  try {
+    return JSON.parse(sessionStorage.getItem(snapshotKey(board)) ?? 'null') as MyBoardRecords | null;
+  } catch {
+    return null;
+  }
+}
 
 export type TicketError = 'no-account' | 'not-configured' | 'cancelled' | 'failed';
 export type TicketOutcome = { ticket: string } | { error: TicketError };
@@ -70,10 +87,11 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
     ),
   );
 
+  const closed = new AbortController();
   const cancelled = new Promise<null>((resolve) => {
     back.addEventListener('click', () => resolve(null), { once: true });
     dialog.addEventListener('cancel', () => resolve(null), { once: true });
-    window.addEventListener('popstate', () => resolve(null), { once: true });
+    window.addEventListener('popstate', () => resolve(null), { once: true, signal: closed.signal });
   });
   document.body.append(dialog);
   dialog.showModal();
@@ -95,11 +113,12 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
       api<MyBoardRecords>(`/api/records/${board}/me`),
     ]);
     if (!res.ok) return { error: res.status === 401 ? 'no-account' : 'failed' };
-    snapshots.set(board, before.ok ? before.body : null);
+    saveSnapshot(board, before.ok ? before.body : null);
     return { ticket: res.body.ticket };
   } catch {
     return { error: 'failed' };
   } finally {
+    closed.abort();
     widget?.remove();
     dialog.close();
     dialog.remove();
@@ -129,7 +148,7 @@ export async function rankedStatus(board: BoardKey, before: MyBoardRecords | nul
 }
 
 export function rankedStatusBox(board: BoardKey): HTMLElement {
-  const before = snapshots.get(board) ?? null;
+  const before = savedSnapshot(board);
   const title = h('p', { class: 'font-bold' }, 'Validando…');
   const text = h('p', { class: 'text-sm' }, 'Revisamos tu intento antes de publicarlo.');
   const spinner = h('span', { class: 'size-[22px] shrink-0 animate-spin rounded-full border-[3px] border-muted border-t-white motion-reduce:animate-none' });

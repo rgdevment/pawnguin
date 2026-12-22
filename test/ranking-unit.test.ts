@@ -73,6 +73,12 @@ describe('markFrom', () => {
     expect(markFrom({ won: true, timeMs: 1000 })).toEqual({ won: true, score: null, timeMs: 1000 });
     expect(markFrom({ won: true, timeMs: 0, score: 7 })).toEqual({ won: true, score: 7, timeMs: 0 });
   });
+
+  it('refuses an attempt given up before the first move', () => {
+    expect(markFrom({ won: false, timeMs: 0, score: 1 })).toBeNull();
+    expect(markFrom({ won: false, timeMs: 1, score: 2 })).toEqual({ won: false, score: 2, timeMs: 1 });
+  });
+
   it('accepts an unwon result only with a score', () => {
     expect(markFrom({ won: false, timeMs: 1000, score: 12 })).toEqual({ won: false, score: 12, timeMs: 1000 });
     expect(markFrom({ won: false, timeMs: 1000 })).toBeNull();

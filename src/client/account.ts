@@ -29,7 +29,11 @@ export interface RankedConfig {
 let config: Promise<RankedConfig | null> | null = null;
 
 export function rankedConfig(): Promise<RankedConfig | null> {
-  config ??= api<RankedConfig>('/api/ranked/config').then((r) => (r.ok ? r.body : null));
+  config ??= api<RankedConfig>('/api/ranked/config').then((r) => {
+    if (r.ok) return r.body;
+    config = null;
+    return null;
+  });
   return config;
 }
 
@@ -37,7 +41,7 @@ let knownHandle: string | null = null;
 
 export async function currentHandle(): Promise<string | null> {
   const res = await api<{ handle: string | null }>('/api/accounts/me');
-  knownHandle = res.ok ? res.body.handle : null;
+  if (res.ok) knownHandle = res.body.handle;
   return knownHandle;
 }
 
