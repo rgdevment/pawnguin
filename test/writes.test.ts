@@ -1,12 +1,16 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { squareName } from '../src/shared/games/knight-tour';
 import type { GameId, PublicState } from '../src/shared/protocol';
+import type { DuelGameId } from '../src/shared/games/duels';
+import { duelState, duelTable, openChessGame, playDuel, rejected, reviewsStored, shortCheckersWin, type Table } from './duel-games';
 import { Client, createRoom, makePersistDir, removeDir, startTestWorker, wait, type TestWorker } from './helpers';
 import { knightTour, squareSolution } from './solvers';
 
 // Rows written for one finished attempt: its start, the flushes of its moves, its end and its stored verdict.
 const ATTEMPT_ROW_BUDGET = 6;
 const PACE_MS = 215;
+// A game for two: its insert at the first move, one flush per 32 moves, its end and the two stored verdicts.
+const duelRowBudget = (plies: number) => 4 + Math.floor(plies / 32);
 
 let tw: TestWorker;
 let persist: string;
@@ -100,5 +104,39 @@ describe('storage writes per attempt', () => {
     const used = (await rowsWritten(code)) - before;
     console.info(`rows written for a magic square (10 rejected, 10 accepted moves): ${used}`);
     expect(used).toBeLessThanOrEqual(ATTEMPT_ROW_BUDGET);
+  }, 60_000);
+});
+
+// Plays the game with illegal moves from both players and a draw offer along the way.
+async function noisyDuel(game: DuelGameId, codes: string[], finish: (table: Table) => Promise<void>): Promise<number> {
+  const table = await duelTable(tw.origin, game, open);
+  const before = await rowsWritten(table.code);
+  const half = codes.length >> 1;
+  await playDuel(table, codes.slice(0, half));
+  const [mover, other] = half % 2 === 0 ? table.players : [table.players[1], table.players[0]];
+  for (let i = 0; i < 3; i++) await rejected(mover, { t: 'move', move: 'zz' }, 'bad-move');
+  await rejected(other, { t: 'move', move: codes[half] }, 'not-your-turn');
+  await duelState(other, { t: 'draw' }, (d) => d.drawOffer !== null);
+  await playDuel(table, codes.slice(half), half);
+  await finish(table);
+  await reviewsStored(tw.origin, table.code, 2);
+  return (await rowsWritten(table.code)) - before;
+}
+
+describe('storage writes per game for two', () => {
+  it('an 80-ply chess game stays within its row budget', async () => {
+    const codes = openChessGame(80);
+    const used = await noisyDuel('chess', codes, async ({ players: [a] }) => {
+      await duelState(a, { t: 'quit' }, (d) => d.outcome?.reason === 'resign');
+    });
+    console.info(`rows written for a chess game (${codes.length} plies, 4 rejected moves, 1 draw offer): ${used}`);
+    expect(used).toBeLessThanOrEqual(duelRowBudget(codes.length));
+  }, 60_000);
+
+  it('a checkers game played to its end stays within its row budget', async () => {
+    const codes = shortCheckersWin();
+    const used = await noisyDuel('checkers', codes, async () => {});
+    console.info(`rows written for a checkers game (${codes.length} plies, 4 rejected moves, 1 draw offer): ${used}`);
+    expect(used).toBeLessThanOrEqual(duelRowBudget(codes.length));
   }, 60_000);
 });

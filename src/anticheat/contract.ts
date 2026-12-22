@@ -9,8 +9,10 @@ export interface AnticheatMove {
   clientTime?: number;
 }
 
+// A drawn game is `won: false` with `draw: true`; `draw` is absent otherwise.
 export interface AnticheatResult {
   won?: boolean;
+  draw?: true;
   timeMs?: number;
   score?: number;
 }
@@ -72,4 +74,32 @@ export interface MagicSquareRequest extends AnticheatRequest {
   gameId: MagicSquareGameId;
   seed: MagicSquareSeed;
   moves: (AnticheatMove & { move: MagicSquareMove })[];
+}
+
+export type CheckersGameId = 'checkers';
+export type ChessGameId = 'chess';
+
+// Games for two send one request per player with that player's own moves and no seed. `ply` counts the moves of
+// both from 0, `startedAt` is the first move of the game and `timeMs` the player's last move minus `startedAt`.
+// `moves` may be empty and the result can come without a last move: by resignation, by agreement or on time.
+export interface CheckersMove {
+  ply: number;
+  // Every square of the piece's path: "c3-d4", or "c3xe5xg7" when it captures.
+  move: string;
+}
+
+export interface CheckersRequest extends AnticheatRequest {
+  gameId: CheckersGameId;
+  moves: (AnticheatMove & { move: CheckersMove })[];
+}
+
+export interface ChessMove {
+  ply: number;
+  // Long algebraic notation, with the promoted piece if any: "e2e4", "e7e8q".
+  move: string;
+}
+
+export interface ChessRequest extends AnticheatRequest {
+  gameId: ChessGameId;
+  moves: (AnticheatMove & { move: ChessMove })[];
 }
