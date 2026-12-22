@@ -57,7 +57,7 @@ export function racePlacements(standings: readonly RaceStanding[]): Placement[] 
 }
 
 // `expected` are the players still wanted at the start; the race waits for them as long as they are listed.
-export function racePhase(runs: readonly RaceRun[], expected: readonly string[]): RacePhase {
+export function racePhase(runs: readonly Pick<RaceRun, 'playerId' | 'status'>[], expected: readonly string[]): RacePhase {
   if (runs.length === 0) return 'waiting';
   const started = new Set(runs.map((run) => run.playerId));
   const pending = runs.some((run) => run.status === 'playing') || expected.some((id) => !started.has(id));

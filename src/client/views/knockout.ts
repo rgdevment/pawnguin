@@ -6,6 +6,7 @@ import {
   knockoutPlacements,
   knockoutRounds,
   readyMatchOf,
+  stillPlaying,
   thirdPlaceMatch,
   winnerOf,
   type KnockoutMatch,
@@ -205,7 +206,7 @@ export function knockoutView({ serverNow }: Pick<ViewContext, 'serverNow'>, acti
     );
     const third = thirdPlaceMatch(knockout);
     thirdSlot.replaceChildren(...(third === null ? [] : [h('h2', { class: 'font-display text-lg font-semibold' }, 'Por el 3.º'), drawMatch(model, third, 'Partida por el 3.º', '3.º')]));
-    leaveButton.hidden = knockoutOver(knockout) || !stillIn(model);
+    leaveButton.hidden = !stillPlaying(knockout, model.me);
     if (leaveButton.hidden && confirming) setConfirming(false);
     tick();
   }
@@ -216,8 +217,4 @@ export function knockoutView({ serverNow }: Pick<ViewContext, 'serverNow'>, acti
 
   setConfirming(false);
   return { el, render, tick };
-}
-
-function stillIn({ knockout, me }: KnockoutModel): boolean {
-  return knockout.entrants.includes(me) && !knockout.withdrawn.includes(me) && knockout.matches.some((m) => m.winner === null && m.players.includes(me));
 }

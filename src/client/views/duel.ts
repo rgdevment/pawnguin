@@ -213,11 +213,12 @@ export function duelView(game: DuelGameId): (ctx: ViewContext) => GameView {
       drawButton.textContent = offered ? 'Aceptar tablas' : waiting ? 'Tablas ofrecidas' : 'Ofrecer tablas';
       resignButton.hidden = !playing;
       if (!playing && confirming) cancelResign();
-      againButton.hidden = !duel.outcome || !seated;
-      seatButton.hidden = running || (!seated && current.seats.every((id) => id !== null && online.has(id)));
+      const managed = current.competition !== null;
+      againButton.hidden = managed || !duel.outcome || !seated;
+      seatButton.hidden = managed || running || (!seated && current.seats.every((id) => id !== null && online.has(id)));
       seatButton.textContent = seated ? 'Dejar el asiento' : 'Sentarme a jugar';
       const watchers = current.players.filter((p) => p.online && !duel.players.includes(p.id)).map((p) => p.name);
-      watchersLine.textContent = watchers.length > 0 ? `Mirando la partida: ${listNames(watchers)}.` : '';
+      watchersLine.textContent = !managed && watchers.length > 0 ? `Mirando la partida: ${listNames(watchers)}.` : '';
     }
 
     function render(next: PublicState, myId: string): void {

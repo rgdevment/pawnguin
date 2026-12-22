@@ -82,6 +82,10 @@ export function readyMatchOf(state: KnockoutState, playerId: string): number | n
   return readyMatches(state).find((id) => state.matches[id]?.players.includes(playerId)) ?? null;
 }
 
+export function stillPlaying({ matches }: KnockoutState, playerId: string): boolean {
+  return matches.some((match) => match.winner === null && match.players.includes(playerId));
+}
+
 export function knockoutOver({ matches }: KnockoutState): boolean {
   return matches.every((match) => match.winner !== null);
 }
@@ -120,7 +124,7 @@ export function recordGame(
 
 // Leaves the competition: loses the match at hand and any later one, third place included.
 export function withdraw(state: KnockoutState, playerId: string, at: number): KnockoutState {
-  if (!state.entrants.includes(playerId) || state.withdrawn.includes(playerId) || knockoutOver(state)) return state;
+  if (state.withdrawn.includes(playerId) || !stillPlaying(state, playerId)) return state;
   return settle({ ...state, withdrawn: [...state.withdrawn, playerId] }, at);
 }
 
@@ -130,6 +134,12 @@ export function missStart(state: KnockoutState, matchId: number, online: readonl
   if (!isReady(match) || at < match.readyAt + START_LIMIT_MS) return state;
   const winner = online[0] === online[1] ? otherSeat(openingSide(state, matchId)) : online[0] ? 0 : 1;
   return settle(replaceMatch(state, matchId, { ...match, readyAt: null, winner, decision: 'no-show' }), at);
+}
+
+// The room was down: matches still to start get their whole time again.
+export function renewStarts(state: KnockoutState, live: readonly number[], at: number): KnockoutState {
+  const matches = state.matches.map((match, id) => (isReady(match) && !live.includes(id) ? { ...match, readyAt: at } : match));
+  return matches.some((match, id) => match !== state.matches[id]) ? { ...state, matches } : state;
 }
 
 // Places already certain: whoever is still in the bracket has none until their matches end.

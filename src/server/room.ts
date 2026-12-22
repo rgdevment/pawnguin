@@ -39,10 +39,27 @@ import {
   type DuelOutcome,
   type DuelPosition,
 } from '../shared/games/duels';
+import { MIN_ENTRANTS, missStart, readyMatchOf, readyMatches, recordGame, renewStarts, withdraw, type KnockoutState } from '../shared/competition/knockout';
+import { trialReach } from '../shared/competition/race';
 import type { Seat } from '../shared/games/two-player';
 import type { AnticheatResult } from '../anticheat/contract';
 import { checkAttempt, type AnticheatEnv, type Review } from './anticheat';
 import { onAttemptFinished } from './attempts/finished';
+import {
+  duelRounds,
+  entrantsOf,
+  knockoutOf,
+  knockoutRunning,
+  matchAt,
+  matchTable,
+  openCompetition,
+  publicCompetition,
+  raceFinished,
+  viewedMatch,
+  type Competition,
+  type Table,
+  type Watch,
+} from './competition';
 import {
   DUELS_TABLE,
   anticheatRequests,
@@ -53,6 +70,7 @@ import {
   newOffer,
   playersOf,
   publicDuel,
+  resultsOf,
   turnAt,
   waitingDuel,
   type DrawOffer,
@@ -74,6 +92,7 @@ interface SocketTag {
   playerId: string;
   pending?: Pending;
   offer?: DrawOffer;
+  watch?: Watch;
 }
 
 interface Buffered {
@@ -107,6 +126,7 @@ interface GameRecord {
   log: ThreeMove[];
   startedAt: number;
   lastMoveAt: number | null;
+  competition?: Competition;
 }
 
 interface PlayerRow extends Record<string, SqlStorageValue> {
@@ -140,7 +160,9 @@ export interface ReviewRow extends Record<string, SqlStorageValue> {
 
 interface Snapshot {
   state: PublicState;
+  game: GameRecord;
   boards: Map<string, TrialBoard>;
+  duels: Map<number, PublicDuel>;
 }
 
 const IDLE_TTL_MS = 24 * 60 * 60 * 1000;
@@ -148,6 +170,7 @@ const ALARM_SLACK_MS = 60 * 60 * 1000;
 const DEFAULT_SEAT_GRACE_MS = 30_000;
 const STALE_ATTEMPT_MS = 5 * 60 * 1000;
 const CLOSE_ROOM_FULL = 4403;
+const MAX_CACHED_POSITIONS = 64;
 const MAX_PLAYERS = 64;
 const MAX_SOCKETS = 64;
 const MAX_ATTEMPT_MOVES = 400;
@@ -172,7 +195,8 @@ export class Room extends DurableObject<RoomEnv> {
   private rowsWritten = 0;
   private recovered = false;
   private readonly boards = new Map<string, TrialBoard>();
-  private position: { key: string; value: DuelPosition } | null = null;
+  // The last position of each game for two, by its round.
+  private readonly positions = new Map<number, { plies: number; value: DuelPosition }>();
   // Waking from hibernation keeps the sockets; a restart loses them, and with them the moves they buffered.
   private readonly coldStart: boolean;
   private readonly departed = new WeakSet<WebSocket>();
@@ -310,7 +334,7 @@ export class Room extends DurableObject<RoomEnv> {
     const meta = this.meta();
     if (!meta) return ws.close(4404, 'Room closed');
     this.recover(meta);
-    this.settleFlag(meta);
+    this.settleClocks(meta);
 
     if (msg.t === 'hello') {
       await this.hello(ws, msg);
@@ -323,6 +347,10 @@ export class Room extends DurableObject<RoomEnv> {
       else if (msg.t === 'quit') this.quit(ws, meta, tag.playerId);
       else if (msg.t === 'draw') this.offerDraw(ws, meta, tag.playerId);
       else if (msg.t === 'reset') this.reset(ws, tag.playerId);
+      else if (msg.t === 'compete') this.compete(ws, tag.playerId, msg.game);
+      else if (msg.t === 'close') this.closeCompetition(ws, tag.playerId);
+      else if (msg.t === 'withdraw') this.withdraw(ws, meta, tag.playerId);
+      else if (msg.t === 'watch') this.watch(ws, tag, msg.match);
       else if (msg.t !== 'flag') this.seatAction(ws, tag.playerId, msg.t);
     }
     await this.touch();
@@ -336,9 +364,10 @@ export class Room extends DurableObject<RoomEnv> {
     if (tag) {
       const attempt = this.attempt(this.game().round, tag.playerId);
       if (attempt?.status === 'playing') this.flush(attempt);
-      const duel = this.runningDuel();
-      if (duel && playersOf(duel).includes(tag.playerId)) this.flushDuel(duel);
+      const duel = this.runningDuelOf(tag.playerId);
+      if (duel) this.flushDuel(duel);
       this.markAway(tag.playerId);
+      this.settleRace();
     }
     this.closing.delete(ws);
     this.broadcast();
@@ -375,11 +404,12 @@ export class Room extends DurableObject<RoomEnv> {
       );
     }
 
-    ws.serializeAttachment({ ...current, playerId: player.id } satisfies SocketTag);
+    const tag: SocketTag = { ...current, playerId: player.id };
+    ws.serializeAttachment(tag);
     this.clearAway(player.id);
     const snapshot = this.snapshot();
-    this.send(ws, { t: 'welcome', you: { id: player.id, name }, token: current ? '' : (token ?? ''), state: stateFor(snapshot, player.id) });
-    this.broadcast(ws, snapshot);
+    this.send(ws, { t: 'welcome', you: { id: player.id, name }, token: current ? '' : (token ?? ''), state: this.stateFor(snapshot, tag) });
+    this.broadcast(ws, null, snapshot);
   }
 
   private seatAction(ws: WebSocket, playerId: string, action: 'sit' | 'stand'): void {
@@ -388,7 +418,7 @@ export class Room extends DurableObject<RoomEnv> {
 
     if (action === 'sit') {
       if (seat >= 0) return this.broadcast();
-      if (this.runningDuel()) return this.reject(ws, 'game-in-progress');
+      if (this.seatsLocked()) return this.reject(ws, 'game-in-progress');
       const online = this.onlinePlayers();
       const free = seats.findIndex((owner) => owner === null || !online.has(owner));
       if (free < 0) return this.reject(ws, 'no-free-seat');
@@ -402,7 +432,7 @@ export class Room extends DurableObject<RoomEnv> {
       }
     } else {
       if (seat < 0) return this.reject(ws, 'not-seated');
-      if (this.runningDuel()) return this.reject(ws, 'game-in-progress');
+      if (this.seatsLocked()) return this.reject(ws, 'game-in-progress');
       seats[seat] = null;
       this.put('seats', seats);
     }
@@ -412,6 +442,7 @@ export class Room extends DurableObject<RoomEnv> {
   private reset(ws: WebSocket, playerId: string): void {
     const game = this.game();
     if (isTrialGame(game.gameId)) return this.pick(ws, playerId, game.gameId);
+    if (game.competition) return this.pick(ws, playerId, game.gameId);
     if (!this.seats().includes(playerId)) return this.reject(ws, 'not-seated');
     if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
     if (this.roundUnplayed(game)) return this.broadcast();
@@ -432,13 +463,15 @@ export class Room extends DurableObject<RoomEnv> {
 
   // A new round would be the same empty board, so it is not worth a row; a trial draws another board each time.
   private roundUnplayed(game: GameRecord): boolean {
-    if (isTrialGame(game.gameId)) return false;
+    if (isTrialGame(game.gameId) || game.competition) return false;
     return isDuelGame(game.gameId) ? this.duel(game.round) === undefined : game.moves === 0;
   }
 
   private roundBusy(game: GameRecord): boolean {
-    if (isDuelGame(game.gameId)) return this.runningDuel() !== undefined;
+    if (isDuelGame(game.gameId)) return this.seatsLocked();
     if (!isTrialGame(game.gameId)) return game.moves > 0 && !game.board.outcome;
+    // An open race may have nobody playing right now; its results are only given up by closing it.
+    if (game.competition) return game.competition.format === 'race' && !game.competition.closed && this.attempts(game.round).length > 0;
     const online = this.onlinePlayers();
     const pending = this.pendingByPlayer(game.round);
     const now = Date.now();
@@ -464,6 +497,7 @@ export class Room extends DurableObject<RoomEnv> {
     const solo = meta.mode === 'solo';
     const gameId = solo ? (msg.game ?? game.gameId) : game.gameId;
     if (!isTrialGame(gameId)) return this.reject(ws, 'bad-move');
+    if (game.competition?.format === 'race' && game.competition.closed) return this.reject(ws, 'competition-over');
     const existing = this.attempt(game.round, playerId);
     if (existing && !solo) return this.reject(ws, 'already-played');
     if (existing?.status === 'playing') return this.reject(ws, 'game-in-progress');
@@ -496,6 +530,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (!attempt) return this.reject(ws, 'no-attempt');
     if (attempt.status !== 'playing') return this.reject(ws, 'game-over');
     const ended = this.flush(attempt, { status: 'quit', at: Date.now() });
+    this.settleRace();
     this.broadcast();
     this.ctx.waitUntil(this.reviewAttempt(meta, ended));
   }
@@ -503,7 +538,7 @@ export class Room extends DurableObject<RoomEnv> {
   private move(ws: WebSocket, meta: RoomMeta, playerId: string, rawMove: unknown, clientTime: number | undefined): void {
     const game = this.game();
     if (isTrialGame(game.gameId)) return this.trialMove(ws, meta, game.round, game.gameId, playerId, rawMove, clientTime);
-    if (isDuelGame(game.gameId)) return this.duelMove(ws, meta, game.round, game.gameId, playerId, rawMove, clientTime);
+    if (isDuelGame(game.gameId)) return this.duelMove(ws, meta, game, game.gameId, playerId, rawMove, clientTime);
     const seat = this.seats().indexOf(playerId);
     const move = parseMove(rawMove);
     const at = Date.now();
@@ -560,6 +595,7 @@ export class Room extends DurableObject<RoomEnv> {
     const end = trialEnd(verdict.board);
     if (end) {
       const ended = this.flush(attempt, { status: end, at });
+      this.settleRace();
       this.broadcast();
       this.ctx.waitUntil(this.reviewAttempt(meta, ended));
       return;
@@ -618,14 +654,16 @@ export class Room extends DurableObject<RoomEnv> {
   private duelMove(
     ws: WebSocket,
     meta: RoomMeta,
-    round: number,
+    game: GameRecord,
     gameId: DuelGameId,
     playerId: string,
     rawMove: unknown,
     clientTime: number | undefined,
   ): void {
+    const table = this.tableOf(game, playerId);
+    if (!table) return this.reject(ws, 'no-match');
+    const { round, players } = table;
     const duel = this.duel(round);
-    const players = duel ? playersOf(duel) : this.seats();
     const seat = players.indexOf(playerId);
     if (seat !== 0 && seat !== 1) return this.reject(ws, 'not-seated');
     if (players.includes(null)) return this.reject(ws, 'waiting-for-players');
@@ -645,7 +683,7 @@ export class Room extends DurableObject<RoomEnv> {
     // Buffered moves of both players are put back in order by their time, so no two may share it.
     const at = Math.max(Date.now(), (log.at(-1)?.[1] ?? 0) + 1);
     const entry: LogEntry = clientTime === undefined ? [verdict.code, at] : [verdict.code, at, clientTime];
-    this.position = { key: positionKey(round, log.length + 1), value: verdict.position };
+    this.cachePosition(round, log.length + 1, verdict.position);
     if (!duel) {
       this.sql(
         'INSERT INTO duels (round, game, first_id, second_id, started_at, limit_ms, log, rejected) VALUES (?, ?, ?, ?, ?, ?, ?, 0)',
@@ -663,7 +701,9 @@ export class Room extends DurableObject<RoomEnv> {
     const { outcome } = verdict.position.board.state;
     if (outcome) this.endDuel(meta, duel, outcome, at);
     else if (log.length + 1 - parseLog(duel.log).length >= FLUSH_EVERY) this.flushDuel(duel);
-    this.broadcast();
+    // Any other move only concerns whoever looks at that game.
+    if (outcome) this.broadcast();
+    else this.broadcast(undefined, matchAt(game, round));
   }
 
   private offerDraw(ws: WebSocket, meta: RoomMeta, playerId: string): void {
@@ -680,14 +720,15 @@ export class Room extends DurableObject<RoomEnv> {
   private resign(ws: WebSocket, meta: RoomMeta, playerId: string): void {
     const duel = this.duelToSettle(ws, playerId);
     if (!duel) return;
-    this.endDuel(meta, duel, { kind: 'win', seat: duel.first_id === playerId ? 1 : 0, reason: 'resign' }, Date.now());
+    this.endDuel(meta, duel, resignation(duel, playerId), Date.now());
     this.broadcast();
   }
 
   // The game its players may agree to draw or resign now; anyone else, or any other moment, is rejected.
   private duelToSettle(ws: WebSocket, playerId: string): DuelRow | null {
     const game = this.game();
-    const duel = isDuelGame(game.gameId) ? this.duel(game.round) : undefined;
+    const table = isDuelGame(game.gameId) ? this.tableOf(game, playerId) : null;
+    const duel = table ? this.duel(table.round) : undefined;
     let reason: RejectReason | null = null;
     if (!duel) reason = 'not-started';
     else if (!playersOf(duel).includes(playerId)) reason = 'not-seated';
@@ -700,20 +741,113 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   // Runs before every message, so nothing a player sends after the deadline counts; the game ends at the deadline itself.
-  private settleFlag(meta: RoomMeta): void {
-    const duel = this.runningDuel();
-    if (!duel) return;
-    const log = this.duelLog(duel);
+  private settleClocks(meta: RoomMeta): void {
     const now = Date.now();
-    const { deadline } = clockOf(duel, log, now);
-    if (now < deadline) return;
-    this.endDuel(meta, duel, timeoutOutcome(this.positionOf(duel, log).board), deadline);
-    this.broadcast();
+    let settled = false;
+    for (const duel of this.runningDuels()) {
+      const log = this.duelLog(duel);
+      const { deadline } = clockOf(duel, log, now);
+      if (now < deadline) continue;
+      this.endDuel(meta, duel, timeoutOutcome(this.positionOf(duel, log).board), deadline);
+      settled = true;
+    }
+    const online = this.onlinePlayers();
+    const missed = this.updateKnockout((state) => {
+      const live = this.liveMatches();
+      const waiting = readyMatches(state).filter((id) => !live.includes(id));
+      const isOnline = (id: string | null | undefined): boolean => typeof id === 'string' && online.has(id);
+      return waiting.reduce((next, id) => {
+        const [upper, lower] = state.matches[id]!.players;
+        return missStart(next, id, [isOnline(upper), isOnline(lower)], now);
+      }, state);
+    });
+    if (settled || missed) this.broadcast();
   }
 
   private endDuel(meta: RoomMeta, duel: DuelRow, outcome: DuelOutcome, at: number): void {
     const ended = this.flushDuel(duel, { outcome, at });
+    this.recordMatch(ended, outcome);
     this.ctx.waitUntil(this.reviewDuel(meta, ended));
+  }
+
+  // Both rows are written in the same turn, so a restart finds either both or none.
+  private recordMatch(duel: DuelRow, outcome: DuelOutcome): void {
+    const game = this.game();
+    const match = matchAt(game, duel.round);
+    if (match === null) return;
+    const now = Date.now();
+    const results = resultsOf(duel, outcome, clockOf(duel, parseLog(duel.log), now));
+    // A flag may have fallen long ago, but the next match only opens now.
+    this.updateKnockout((state) => recordGame(state, match, duel.round, results, now));
+    // Its players keep the final position in front of them until their next match.
+    for (const ws of this.openSockets()) {
+      const tag = this.tagOf(ws);
+      if (tag && playersOf(duel).includes(tag.playerId)) ws.serializeAttachment({ ...tag, watch: { round: game.round, match } } satisfies SocketTag);
+    }
+  }
+
+  private updateKnockout(change: (state: KnockoutState) => KnockoutState): boolean {
+    const game = this.game();
+    const state = knockoutOf(game);
+    if (!state) return false;
+    const next = change(state);
+    if (next === state) return false;
+    this.put<GameRecord>('game', { ...game, competition: { format: 'knockout', state: next } });
+    return true;
+  }
+
+  private compete(ws: WebSocket, playerId: string, gameId: GameId): void {
+    if (this.hostId() !== playerId) return this.reject(ws, 'not-host');
+    if (this.meta()?.mode === 'solo') return this.reject(ws, 'bad-move');
+    const game = this.game();
+    if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
+    const online = [...this.onlinePlayers()];
+    if (online.length < MIN_ENTRANTS) return this.reject(ws, 'too-few-players');
+    this.closeAbandonedAttempts(game.round);
+    this.put<GameRecord>('game', openCompetition(nextGame(game, gameId), online, Date.now()));
+    this.broadcast();
+  }
+
+  // Ends a race with whoever took part; a race nobody started or an unfinished knockout is called off.
+  private closeCompetition(ws: WebSocket, playerId: string): void {
+    if (this.hostId() !== playerId) return this.reject(ws, 'not-host');
+    const game = this.game();
+    const race = game.competition?.format === 'race' && !game.competition.closed ? game.competition : null;
+    if (!race && !knockoutRunning(game)) return this.reject(ws, 'competition-over');
+    if (race && this.attempts(game.round).length > 0) {
+      this.closeAbandonedAttempts(game.round);
+      this.put<GameRecord>('game', { ...game, competition: { ...race, closed: true } });
+    } else {
+      this.put<GameRecord>('game', nextGame(game, game.gameId));
+    }
+    this.broadcast();
+  }
+
+  private settleRace(): void {
+    const game = this.game();
+    if (game.competition?.format !== 'race' || game.competition.closed) return;
+    const attempts = this.attempts(game.round).map((a) => ({ playerId: a.player_id, status: a.status as AttemptStatus }));
+    if (raceFinished(game, attempts, this.onlinePlayers())) {
+      this.put<GameRecord>('game', { ...game, competition: { ...game.competition, closed: true } });
+    }
+  }
+
+  private withdraw(ws: WebSocket, meta: RoomMeta, playerId: string): void {
+    const state = knockoutOf(this.game());
+    if (!state?.entrants.includes(playerId) || state.withdrawn.includes(playerId)) return this.reject(ws, 'not-in-competition');
+    if (!knockoutRunning(this.game())) return this.reject(ws, 'competition-over');
+    const duel = this.runningDuelOf(playerId);
+    if (duel) this.endDuel(meta, duel, resignation(duel, playerId), Date.now());
+    this.updateKnockout((current) => withdraw(current, playerId, Date.now()));
+    this.broadcast();
+  }
+
+  private watch(ws: WebSocket, tag: SocketTag, match: number): void {
+    const game = this.game();
+    if (!matchTable(game, match)) return this.reject(ws, 'no-match');
+    const watching: SocketTag = { ...tag, watch: { round: game.round, match } };
+    ws.serializeAttachment(watching);
+    this.send(ws, { t: 'state', state: this.stateFor(this.snapshot(), watching) });
   }
 
   // One row for both players' buffered moves: writing only one side would leave a log with gaps.
@@ -743,10 +877,36 @@ export class Room extends DurableObject<RoomEnv> {
     return this.sql<DuelRow>('SELECT * FROM duels WHERE round = ?', round)[0];
   }
 
-  private runningDuel(): DuelRow | undefined {
+  // One game between the two seats or, in a knockout, one per match being played.
+  private runningDuels(): DuelRow[] {
     const game = this.game();
-    const duel = isDuelGame(game.gameId) ? this.duel(game.round) : undefined;
-    return duel?.outcome === null ? duel : undefined;
+    if (!isDuelGame(game.gameId)) return [];
+    const { from, to } = duelRounds(game);
+    return this.sql<DuelRow>('SELECT * FROM duels WHERE round BETWEEN ? AND ? AND outcome IS NULL', from, to);
+  }
+
+  private runningDuelOf(playerId: string): DuelRow | undefined {
+    return this.runningDuels().find((duel) => playersOf(duel).includes(playerId));
+  }
+
+  private liveMatches(): number[] {
+    const game = this.game();
+    return this.runningDuels().flatMap((duel) => matchAt(game, duel.round) ?? []);
+  }
+
+  private seatsLocked(): boolean {
+    return knockoutRunning(this.game()) || this.runningDuels().length > 0;
+  }
+
+  // Where a player's moves go: the two seats or, in a knockout, the match that waits for them.
+  private tableOf(game: GameRecord, playerId: string): Table | null {
+    const state = knockoutOf(game);
+    if (state) {
+      const match = readyMatchOf(state, playerId);
+      return match === null ? null : matchTable(game, match);
+    }
+    const duel = this.duel(game.round);
+    return { round: game.round, players: duel ? playersOf(duel) : seatPair(this.seats()) };
   }
 
   private duelLog(duel: DuelRow): LogEntry[] {
@@ -754,11 +914,15 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private positionOf(duel: DuelRow, log: readonly LogEntry[]): DuelPosition {
-    const key = positionKey(duel.round, log.length);
-    if (this.position?.key !== key) {
-      this.position = { key, value: replayDuel(duel.game as DuelGameId, log.map((entry) => entry[0])) };
-    }
-    return this.position.value;
+    const cached = this.positions.get(duel.round);
+    if (cached?.plies === log.length) return cached.value;
+    return this.cachePosition(duel.round, log.length, replayDuel(duel.game as DuelGameId, log.map((entry) => entry[0])));
+  }
+
+  private cachePosition(round: number, plies: number, value: DuelPosition): DuelPosition {
+    if (this.positions.size >= MAX_CACHED_POSITIONS) this.positions.clear();
+    this.positions.set(round, { plies, value });
+    return value;
   }
 
   private offerOf(duel: DuelRow, plies: number): Seat | null {
@@ -773,12 +937,13 @@ export class Room extends DurableObject<RoomEnv> {
 
   // After a restart the last saved position may be many moves old: that time was not the player's to spend.
   private creditDowntime(): void {
-    const duel = this.coldStart ? this.runningDuel() : undefined;
-    if (!duel || playersOf(duel).every((id) => this.ctx.storage.kv.get(`away:${id}`) !== undefined)) return;
-    const log = parseLog(duel.log);
-    const lost = Date.now() - (log.at(-1)?.[1] ?? duel.started_at);
-    const column = turnAt(log.length) === 0 ? 'first_credit_ms' : 'second_credit_ms';
-    this.sql(`UPDATE duels SET ${column} = ${column} + ? WHERE round = ?`, lost, duel.round);
+    for (const duel of this.runningDuels()) {
+      if (playersOf(duel).every((id) => this.ctx.storage.kv.get(`away:${id}`) !== undefined)) continue;
+      const log = parseLog(duel.log);
+      const lost = Date.now() - (log.at(-1)?.[1] ?? duel.started_at);
+      const column = turnAt(log.length) === 0 ? 'first_credit_ms' : 'second_credit_ms';
+      this.sql(`UPDATE duels SET ${column} = ${column} + ? WHERE round = ?`, lost, duel.round);
+    }
   }
 
   private async reviewRound(meta: RoomMeta, game: GameRecord): Promise<void> {
@@ -859,7 +1024,10 @@ export class Room extends DurableObject<RoomEnv> {
   private recover(meta: RoomMeta): void {
     if (this.recovered) return;
     this.recovered = true;
-    this.creditDowntime();
+    if (this.coldStart) {
+      this.creditDowntime();
+      this.updateKnockout((state) => renewStarts(state, this.liveMatches(), Date.now()));
+    }
     this.recoverReviews(meta);
   }
 
@@ -942,6 +1110,7 @@ export class Room extends DurableObject<RoomEnv> {
       ...this.seats().filter((id): id is string => id !== null),
       ...this.attempts(this.game().round).map((a) => a.player_id),
       ...(duel ? playersOf(duel) : []),
+      ...entrantsOf(this.game()),
     ]);
     const absent = this.sql<{ id: string }>('SELECT id FROM players').filter((p) => !keep.has(p.id));
     for (const { id } of absent) this.sql('DELETE FROM players WHERE id = ?', id);
@@ -974,14 +1143,27 @@ export class Room extends DurableObject<RoomEnv> {
             }
           : null,
       trial: isTrialGame(game.gameId) ? this.publicTrial(game, game.gameId, boards) : null,
-      duel: isDuelGame(game.gameId) ? this.publicDuel(game.round, game.gameId) : null,
+      duel: isDuelGame(game.gameId) && !knockoutOf(game) ? this.publicDuel({ round: game.round, players: seatPair(this.seats()) }, game.gameId) : null,
+      competition: game.competition ? publicCompetition(game, this.runningDuels().map((duel) => duel.round)) : null,
     };
-    return { state, boards };
+    return { state, game, boards, duels: new Map() };
   }
 
-  private publicDuel(round: number, gameId: DuelGameId): PublicDuel {
+  // What one player gets: their own board in a trial and, in a knockout, the game they play or watch.
+  private stateFor({ state, game, boards, duels }: Snapshot, { playerId, watch }: SocketTag): PublicState {
+    if (state.trial) return { ...state, trial: { ...state.trial, mine: boards.get(playerId) ?? null } };
+    if (state.competition?.format !== 'knockout' || !isDuelGame(game.gameId)) return state;
+    const match = viewedMatch(game, playerId, watch);
+    const table = match === null ? null : matchTable(game, match);
+    if (!table) return state;
+    const duel = duels.get(table.round) ?? this.publicDuel(table, game.gameId);
+    duels.set(table.round, duel);
+    return { ...state, duel, competition: { ...state.competition, match } };
+  }
+
+  private publicDuel({ round, players }: Table, gameId: DuelGameId): PublicDuel {
     const duel = this.duel(round);
-    if (!duel) return waitingDuel(round, gameId, this.seats(), clockLimit(this.env, gameId));
+    if (!duel) return waitingDuel(round, gameId, players, clockLimit(this.env, gameId));
     const log = this.duelLog(duel);
     return publicDuel(duel, log, this.positionOf(duel, log), this.offerOf(duel, log.length), Date.now());
   }
@@ -1003,6 +1185,7 @@ export class Room extends DurableObject<RoomEnv> {
         timeMs: row.status === 'playing' ? null : (log.at(-1)?.[1] ?? row.started_at) - row.started_at,
         done,
         total,
+        ...trialReach(board),
         voided: voided.has(row.player_id),
         ranked: row.ticket !== null,
       };
@@ -1022,10 +1205,13 @@ export class Room extends DurableObject<RoomEnv> {
     return board;
   }
 
-  private broadcast(except?: WebSocket, snapshot = this.snapshot()): void {
+  // With a match, only whoever plays or watches it gets the new state.
+  private broadcast(except?: WebSocket, match: number | null = null, snapshot = this.snapshot()): void {
     for (const ws of this.openSockets()) {
       const tag = this.tagOf(ws);
-      if (ws !== except && tag) this.send(ws, { t: 'state', state: stateFor(snapshot, tag.playerId) });
+      if (ws === except || !tag) continue;
+      if (match !== null && viewedMatch(snapshot.game, tag.playerId, tag.watch) !== match) continue;
+      this.send(ws, { t: 'state', state: this.stateFor(snapshot, tag) });
     }
   }
 
@@ -1086,7 +1272,7 @@ export class Room extends DurableObject<RoomEnv> {
   private markAway(playerId: string): void {
     if (this.onlinePlayers().has(playerId)) return;
     const playing = this.attempt(this.game().round, playerId)?.status === 'playing';
-    if (!playing && !this.seats().includes(playerId)) return;
+    if (!playing && !this.seats().includes(playerId) && !this.runningDuelOf(playerId)) return;
     this.put(`away:${playerId}`, Date.now());
   }
 
@@ -1125,11 +1311,10 @@ function newGame(round: number, gameId: GameId, size?: number): GameRecord {
   return { round, gameId, seed, board: initialBoard(), moves: 0, log: [], startedAt: Date.now(), lastMoveAt: null };
 }
 
-function positionKey(round: number, plies: number): string {
-  return `${round}:${plies}`;
+function seatPair([first, second]: readonly (string | null)[]): Table['players'] {
+  return [first ?? null, second ?? null];
 }
 
-function stateFor({ state, boards }: Snapshot, playerId: string): PublicState {
-  if (!state.trial) return state;
-  return { ...state, trial: { ...state.trial, mine: boards.get(playerId) ?? null } };
+function resignation(duel: DuelRow, playerId: string): DuelOutcome {
+  return { kind: 'win', seat: duel.first_id === playerId ? 1 : 0, reason: 'resign' };
 }

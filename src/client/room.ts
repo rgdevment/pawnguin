@@ -5,6 +5,7 @@ import { isTrialGame } from '../shared/games/trials';
 import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
+import { competitionView } from './views/competition';
 import { duelView, sideNames } from './views/duel';
 import { knightView } from './views/knight';
 import { soloView } from './views/solo';
@@ -39,6 +40,10 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'too-soon': 'Espera unos segundos antes de otro intento.',
   'must-capture': 'Hay que capturar, y con la jugada que coma más fichas.',
   'not-started': 'La partida empieza con la primera jugada.',
+  'too-few-players': 'Para competir hacen falta al menos 2 personas conectadas.',
+  'no-match': 'Esa partida ya no está disponible.',
+  'not-in-competition': 'No estás jugando esta eliminatoria.',
+  'competition-over': 'La competencia ya terminó.',
 };
 
 const TRIAL_REJECT_TEXT: Partial<Record<RejectReason, string>> = {
@@ -196,6 +201,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   }
 
   function roundIdle(s: PublicState): boolean {
+    if (s.competition) return false;
     if (s.trial) return s.trial.attempts.length === 0;
     return (s.duel?.plies ?? s.board?.moves ?? 0) === 0;
   }
@@ -229,7 +235,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
 
   function renderPlayers(s: PublicState): void {
     const online = s.players.filter((p) => p.online).length;
-    const marks = seatMarks(s.game);
+    const marks = s.competition ? null : seatMarks(s.game);
     playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
     playerList.replaceChildren(
       ...s.players.map((p, i) => {
@@ -254,7 +260,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
     const solo = state.mode === 'solo';
     const key = solo ? 'solo' : state.game;
     if (view?.key !== key) {
-      view = { key, view: solo ? soloView(ctx) : GAMES[state.game].view(ctx) };
+      view = { key, view: solo ? soloView(ctx) : competitionView(ctx, GAMES[state.game].name, GAMES[state.game].view(ctx)) };
       gameSlot.replaceChildren(view.view.el);
       pickerOpen = false;
     }
