@@ -17,7 +17,9 @@ With two or more people connected, the host can turn the game at hand into a com
 - **Race** (knight's tour, magic square): everyone plays the same board. Whoever finishes goes first, by time; then whoever got further: squares visited, or lines that add up. In the knight's tour, equal squares are ordered by time. An attempt the anticheat rejects has no place. The race ends when nobody connected is left to play, or when the host closes it; whoever loses the connection before starting keeps their turn for 30 seconds.
 - **Knockout** (checkers, chess): the draw is random, some go straight to the second round when the numbers do not fit, and the matches of a round are played at the same time. After a draw there is a rematch with sides swapped; after a second one, whoever used less time goes on. A match has to start within 2 minutes: whoever is away loses it or, if both or neither are, whoever had to move first, who always gets 30 seconds from the moment the rival is back. Semifinal losers play for 3rd place. Leaving the knockout loses every match still to come.
 
-The rules are pure functions in `src/shared/competition/`; `src/server/competition.ts` ties them to a room.
+Either one can be played in **teams**, from 2 to 6. Each player picks a team or the host deals them at random. With N players, 1st place is worth N points, the next one N − 1 and so on down to 1; no place is worth 0. A team is worth the average of its members, so teams of different sizes compare. On an equal average, the team with the best placed member goes first. Teams are fixed when the competition opens: whoever chose none is placed where there are fewer people, whoever leaves still counts, and whoever arrives later watches until the next round. `pointsFor` in `src/shared/competition/teams.ts` is the only place that says what a place is worth.
+
+The rules are pure functions in `src/shared/competition/`; `src/server/competition.ts` and `src/server/teams.ts` tie them to a room.
 
 ## Stack
 
@@ -43,6 +45,8 @@ A game of checkers or chess is one row for both players, written with the first 
 A competition lives in the room's game record, which already gets written when a game is picked, so opening one costs that same row. A race adds one row when it ends, since its order comes from the attempts. A knockout adds one per game, written together with the game's own last row, and one per withdrawal, match nobody started or rival back at the last moment. Leaving a race before starting writes one row, and coming back another; a restart counts as leaving. Each of its games takes a round number of its own, reserved when the draw is made. After a restart the bracket is as it was, games being played go back to their last saved move, and matches still to start get their 2 minutes again.
 
 The best marks of a room, per game and board size, are never stored: they are read from the attempts it already keeps, once per wake and again when an attempt ends or is rejected. Everyone sees the whole table for the board at hand and who leads on the other sizes. They last as long as the room.
+
+Teams are one row, written when somebody changes them: joining, leaving, dealing or changing how many there are costs 1, and nothing when it changes nothing. They stay for the next round. Opening a competition in teams costs the same row as without them, plus 1 if somebody had to be placed; the result is worked out from the places and writes nothing. A restart loses none of it.
 
 ## Anticheat
 
