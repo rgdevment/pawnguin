@@ -29,7 +29,7 @@ npm run typecheck
 
 Each room is one SQLite Durable Object, billed by rows written, so the room writes as little as it can. An attempt is one row: its accepted moves wait in the player's WebSocket attachment, which survives hibernation, and reach that row every 32 moves, when the attempt ends and when the socket closes. If the room restarts in between, the attempt goes back to its last saved move and stays replayable. A full 8×8 knight's tour writes 4 rows, start and verdict included; `test/writes.test.ts` fails above 6.
 
-A game of checkers or chess is one row for both players, written with the first move and then in the same way: every 32 moves between both, when a player's socket closes and at the end. Rejected moves and draw offers write nothing. No alarm watches the clocks: the room settles an expired one before handling any message, at the exact time it ran out, and every client sends `flag` when it sees a clock reach zero. After a restart that lost buffered moves, the player to move gets back the time the room was down. `npx wrangler dev --var DUEL_CLOCK_MS:15000` shortens both clocks to try it.
+A game of checkers or chess is one row for both players, written with the first move and then in the same way: every 32 moves between both, when a player's socket closes and at the end. Rejected moves and draw offers write nothing. No alarm watches the clocks: the room settles an expired one before handling any message, at the exact time it ran out, and every client sends `flag` when it sees a clock reach zero. A restart sends the game back to its last saved move, and the player to move gets back all the time since it. `npx wrangler dev --var DUEL_CLOCK_MS:15000` shortens both clocks to try it.
 
 ## Anticheat
 
