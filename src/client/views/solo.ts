@@ -1,9 +1,12 @@
 import { KNIGHT_TOUR_ID, squareName } from '../../shared/games/knight-tour';
 import { magicSum } from '../../shared/games/magic-square';
 import type { TrialGameId } from '../../shared/games/trials';
-import type { PublicAttempt, PublicState } from '../../shared/protocol';
+import { markFrom, sizedBoard, type BoardKey } from '../../shared/boards';
+import type { PublicAttempt, PublicState, PublicTrial } from '../../shared/protocol';
 import { h } from '../dom';
+import { localMarks, restoreLocalMark, saveLocalMark, type LocalMark } from '../local-marks';
 import { ranked } from '../ranked';
+import { rankedStatusBox, type TicketError } from '../ranked-attempt';
 import { knightBoard } from './knight';
 import { squareBoard } from './square';
 import { formatTime, type TrialBoardView } from './trial';
@@ -20,6 +23,12 @@ const GAMES: { id: TrialGameId; name: string; sizes: number[]; dark: string; lig
   { id: 'magic-square', name: 'Cuadrado mágico', sizes: [3, 4], dark: '#c8352a', light: '#f3d5cf' },
 ];
 
+const TICKET_ERRORS: Partial<Record<TicketError, string>> = {
+  'no-account': 'Entra a tu cuenta para jugar por el ranking.',
+  'not-configured': 'El ranking aún no está disponible en este sitio.',
+  failed: 'No pudimos preparar tu intento con ranking.',
+};
+
 const nameOf = (game: TrialGameId) => GAMES.find((g) => g.id === game)?.name ?? '';
 const optionClass = (on: boolean) =>
   `flex rounded-2xl text-left ${on ? 'border-2 border-accent bg-[#fbecea]' : 'border border-line bg-white'}`;
@@ -32,6 +41,9 @@ export function soloView(ctx: ViewContext): GameView {
   let me = '';
   let choice: Choice = { game: 'knight-tour', size: 8, ranked: false };
   let choosing = false;
+  let preparing = false;
+  let statusBox: { round: number; el: HTMLElement } | null = null;
+  let kept: { round: number; board: BoardKey; before: LocalMark | undefined } | null = null;
   let boardView: { game: TrialGameId; view: TrialBoardView } | null = null;
 
   const choose = h('section', { class: 'flex flex-col gap-4', 'aria-label': 'Elegir prueba' });
@@ -58,15 +70,57 @@ export function soloView(ctx: ViewContext): GameView {
     quit,
   );
 
-  function start(): void {
+  void ranked.loadAccount().then(refresh);
+
+  function refresh(): void {
+    if (state && el.isConnected) render(state, me);
+  }
+
+  async function start(): Promise<void> {
+    if (preparing) return;
+    const { game, size } = choice;
     if (!choice.ranked || !ranked.accountName()) {
-      ctx.send({ t: 'start', game: choice.game, size: choice.size }) || ctx.toast('Sin conexión. Reintentando…');
+      ctx.send({ t: 'start', game, size }) || ctx.toast('Sin conexión. Reintentando…');
       return;
     }
-    void ranked.ticket(choice.game, choice.size).then((ticket) => {
-      if (!ticket) return ctx.toast('No pudimos preparar tu intento con ranking.');
-      ctx.send({ t: 'start', game: choice.game, size: choice.size, ticket }) || ctx.toast('Sin conexión. Reintentando…');
-    });
+    preparing = true;
+    const outcome = await ranked.ticket(game, size);
+    preparing = false;
+    if ('ticket' in outcome) {
+      ctx.send({ t: 'start', game, size, ticket: outcome.ticket }) || ctx.toast('Sin conexión. Reintentando…');
+      return;
+    }
+    const problem = TICKET_ERRORS[outcome.error];
+    if (problem) ctx.toast(problem);
+    refresh();
+  }
+
+  function openChoose(trial: PublicTrial, attempt: PublicAttempt): void {
+    choosing = true;
+    choice = { game: trial.game, size: trial.size, ranked: attempt.ranked };
+    refresh();
+  }
+
+  function keepLocalMark(trial: PublicTrial, attempt: PublicAttempt): void {
+    if (attempt.voided) {
+      if (kept?.round === trial.round) restoreLocalMark(kept.board, kept.before);
+      kept = null;
+      return;
+    }
+    if (kept?.round === trial.round) return;
+    const board = sizedBoard(trial.game, trial.size);
+    const score = trial.game === KNIGHT_TOUR_ID ? { score: attempt.done } : {};
+    const mark = markFrom({ won: attempt.status === 'won', timeMs: attempt.timeMs ?? 0, ...score });
+    if (!board || !mark) return;
+    kept = { round: trial.round, board, before: localMarks()[board] };
+    saveLocalMark(board, mark);
+  }
+
+  function rankingStatus(trial: PublicTrial, attempt: PublicAttempt): HTMLElement | null {
+    const board = sizedBoard(trial.game, trial.size);
+    if (!attempt.ranked || attempt.voided || !board) return null;
+    if (statusBox?.round !== trial.round) statusBox = { round: trial.round, el: rankedStatusBox(board, trial.round, attempt.playerId) };
+    return statusBox.el;
   }
 
   function latest(): PublicAttempt | undefined {
@@ -127,19 +181,19 @@ export function soloView(ctx: ViewContext): GameView {
     const notice = !choice.ranked
       ? null
       : account
-        ? h('p', { class: 'rounded-2xl bg-[#dcebe3] px-3.5 py-3 text-[#1f5a40]' }, 'Juegas como ', h('strong', {}, account))
+        ? h('p', { class: 'rounded-2xl bg-[#dcebe3] px-3.5 py-3 text-[#1f5a40]' }, 'Juegas como ', h('strong', {}, `@${account}`))
         : h(
-            'p',
-            { class: 'rounded-2xl bg-[#fff4dc] px-3.5 py-3' },
-            h('strong', {}, 'Sin cuenta, tu marca queda solo para ti. '),
-            'Para entrar al ranking necesitas una cuenta: un identificador y un código de recuperación, sin contraseña.',
+            'div',
+            { class: 'flex flex-col gap-2 rounded-2xl bg-[#fff4dc] px-3.5 py-3' },
+            h('p', {}, h('strong', {}, 'Sin cuenta, tu marca queda solo para ti. '), 'Para entrar al ranking necesitas una cuenta: un identificador y un código de recuperación, sin contraseña.'),
+            h('a', { href: '/cuenta', 'data-key': 'account', class: 'flex min-h-11 items-center justify-center rounded-xl bg-ink font-semibold text-white' }, 'Crear cuenta'),
           );
     const go = h(
       'button',
-      { type: 'button', class: primaryClass },
+      { type: 'button', class: primaryClass, 'data-key': 'start' },
       rankedReady ? 'Seguir al intento con ranking' : choice.ranked ? 'Jugar como práctica, sin ranking' : `Empezar práctica · ${game.name} ${choice.size}×${choice.size}`,
     );
-    go.addEventListener('click', start);
+    go.addEventListener('click', () => void start());
     choose.replaceChildren(
       h('h1', { class: 'font-display text-3xl leading-tight font-bold sm:text-5xl' }, 'En solitario'),
       h('div', { class: 'grid grid-cols-2 gap-2' }, cards),
@@ -148,6 +202,12 @@ export function soloView(ctx: ViewContext): GameView {
       ...(notice ? [notice] : []),
       go,
       h('p', { class: 'text-center text-sm text-muted' }, 'Cada intento empieza distinto, y tu reloj corre desde que empiezas.'),
+      h(
+        'nav',
+        { class: 'flex flex-wrap justify-center gap-x-5', 'aria-label': 'Récords y ranking' },
+        h('a', { href: '/records', 'data-key': 'records', class: 'flex min-h-11 items-center font-semibold underline underline-offset-4' }, 'Mis récords'),
+        h('a', { href: '/ranking', 'data-key': 'ranking', class: 'flex min-h-11 items-center font-semibold underline underline-offset-4' }, 'Ver el ranking público'),
+      ),
     );
     if (focusKey) choose.querySelector<HTMLElement>(`[data-key="${focusKey}"]`)?.focus();
   }
@@ -175,15 +235,14 @@ export function soloView(ctx: ViewContext): GameView {
       attempt.status === 'won' ? (knight ? 'Completaste el recorrido' : 'Resolviste el cuadrado') : attempt.status === 'stuck' ? 'Te quedaste sin salidas' : 'Te rendiste';
     const again = h('button', { type: 'button', class: primaryClass }, 'Otro intento');
     again.addEventListener('click', () => {
+      if (attempt.ranked && !ranked.accountName()) return openChoose(trial, attempt);
       choice = { game: trial.game, size: trial.size, ranked: attempt.ranked };
-      start();
+      void start();
     });
     const change = h('button', { type: 'button', class: 'min-h-12 rounded-xl border border-muted px-4 font-semibold text-white' }, 'Cambiar de prueba');
-    change.addEventListener('click', () => {
-      choosing = true;
-      choice = { game: trial.game, size: trial.size, ranked: attempt.ranked };
-      render(state as PublicState, me);
-    });
+    change.addEventListener('click', () => openChoose(trial, attempt));
+    keepLocalMark(trial, attempt);
+    const status = rankingStatus(trial, attempt);
     result.replaceChildren(
       h(
         'div',
@@ -199,6 +258,7 @@ export function soloView(ctx: ViewContext): GameView {
         attempt.status === 'won' ? null : h('p', { class: 'text-white/75' }, knight ? `Llegaste a ${attempt.done} de ${attempt.total} casillas.` : `Llenaste ${attempt.done} de ${attempt.total} casillas.`),
         attempt.voided ? h('p', { class: 'font-semibold text-[#f2b632]' }, 'Este intento no es válido.') : null,
       ),
+      ...(status ? [status] : []),
       h('div', { class: 'grid gap-2 sm:grid-cols-2' }, again, change),
     );
   }

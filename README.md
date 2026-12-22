@@ -45,7 +45,7 @@ Every finished attempt of the knight's tour (`knight-tour`) and the magic square
 
 Checkers (`checkers`) and chess (`chess`) send one request per player with only that player's moves, each with its `ply` in the game, and no seed. A draw, also in three in a row, is `won: false` with `draw: true`.
 
-Once the verdict of a knight's tour or magic square attempt is stored, the room calls `onAttemptFinished` (`src/server/attempts/finished.ts`), with the common result and the verdict, in a room or alone. It does nothing yet; records and rankings hook in there. It may run twice for one attempt after a restart, so whatever it does must be idempotent by `attemptId`.
+Once the verdict of a knight's tour or magic square attempt is stored, the room calls `onAttemptFinished` (`src/server/attempts/finished.ts`), with the common result and the verdict, in a room or alone. Records and the ranking hang from there (`src/server/records/hook.ts`). It may run twice for one attempt after a restart, so whatever it does must be idempotent by `attemptId`.
 
 The tests run against a fake anticheat (`test/fixtures/anticheat/`) that only returns canned verdicts. To try the real one locally, clone `pawnguin-anticheat` next to this repository, copy its `.dev.vars.example` to `.dev.vars` and fill it in (without it every verdict is `suspect`), then:
 
@@ -54,6 +54,23 @@ npm run e2e:real   # ANTICHEAT_DIR=path/to/pawnguin-anticheat to use another fol
 ```
 
 It starts both Workers with `wrangler dev -c wrangler.jsonc -c ../pawnguin-anticheat/wrangler.jsonc`, plays one attempt and fails unless the verdict came from the real Worker rather than the fallback. In that mode wrangler's binding table shows `[not connected]` for `ANTICHEAT`: the label is about other `wrangler dev` sessions, and the two Workers still talk to each other.
+
+## Accounts and solo ranking
+
+Accounts have no password: a player picks a handle and gets a recovery code once. The device keeps a signed `HttpOnly` cookie, so a session costs no storage writes. A ranked attempt needs a Turnstile pass first. The pass returns a signed ticket, and the room hands that ticket back when the attempt ends. Only attempts with an account, a ticket and an `ok` verdict from the anticheat service enter the public ranking. `suspect` attempts and reported records stay hidden until the owner reviews them at `/revisar`.
+
+Storage is one SQLite Durable Object for accounts and one per ranked board. Writing a row happens only when something changes: 1 row per new account, 1 per record that improves and 0 per attempt that does not. `test/ranking-writes.test.ts` pins these numbers.
+
+Secrets, set with `npx wrangler secret put NAME`:
+
+| Name | What it is |
+| :-- | :-- |
+| `ACCOUNT_SECRET` | Long random string that signs cookies and tickets |
+| `TURNSTILE_SITE_KEY` | Turnstile widget site key |
+| `TURNSTILE_SECRET` | Turnstile secret key |
+| `ADMIN_TOKEN` | Long random owner key for `/revisar` |
+
+Without them, accounts and ranked attempts answer `503 not-configured`. For local runs, `npx wrangler dev --env-file .dev.vars.example` uses Cloudflare's Turnstile test keys.
 
 ## Deploy
 

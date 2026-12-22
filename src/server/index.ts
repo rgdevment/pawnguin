@@ -1,7 +1,10 @@
 import { normalizeCode, type RoomMode } from '../shared/protocol';
 import { randomCode } from './random';
+import { handleRankingApi } from './ranking-api';
 
 export { Room } from './room';
+export { Accounts } from './accounts/accounts';
+export { Leaderboard } from './records/leaderboard';
 
 const CREATE_ATTEMPTS = 8;
 
@@ -13,6 +16,8 @@ interface DebugEnv {
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
+    const ranking = await handleRankingApi(request, env);
+    if (ranking) return ranking;
 
     const client = request.headers.get('cf-connecting-ip') ?? 'local';
 
