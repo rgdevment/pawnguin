@@ -16,6 +16,8 @@ import {
   readyMatchOf,
   readyMatches,
   recordGame,
+  renewStarts,
+  stillPlaying,
   thirdPlaceMatch,
   winnerOf,
   withdraw,
@@ -236,6 +238,17 @@ describe('withdraw', () => {
     }
   });
 
+  it('changes nothing for whoever is already out', () => {
+    const bye = win(start(['a', 'b', 'c']), 1, 'b');
+    expect(withdraw(bye, 'c', 9)).toBe(bye);
+    const eight = start(names(8));
+    const id = readyMatches(eight)[0]!;
+    const played = win(eight, id, eight.matches[id]!.players[0]!);
+    expect(withdraw(played, loserOf(played.matches[id])!, 9)).toBe(played);
+    const third = win(win(win(four, 0, 'a'), 1, 'b'), thirdPlaceMatch(four)!, 'c');
+    for (const id of ['c', 'd']) expect(withdraw(third, id, 9)).toBe(third);
+  });
+
   it('does nothing once everything is over', () => {
     const end = finish(four);
     for (const id of end.entrants) expect(withdraw(end, id, 9)).toBe(end);
@@ -263,6 +276,45 @@ describe('missStart', () => {
   it('does nothing on a decided match', () => {
     const end = win(two, 0, 'a');
     expect(missStart(end, 0, [false, true], late * 2)).toBe(end);
+  });
+});
+
+describe('stillPlaying', () => {
+  const four = start(['a', 'b', 'c', 'd']);
+  const playing = (state: KnockoutState): string[] => state.entrants.filter((id) => stillPlaying(state, id));
+
+  it('holds while a match of the player is undecided, third place included', () => {
+    expect(playing(four)).toEqual(['a', 'b', 'c', 'd']);
+    expect(stillPlaying(four, 'z')).toBe(false);
+    const semis = win(win(four, 0, 'a'), 1, 'b');
+    expect(playing(semis)).toEqual(['a', 'b', 'c', 'd']);
+    expect(playing(win(semis, thirdPlaceMatch(semis)!, 'c'))).toEqual(['a', 'b']);
+    expect(playing(finish(semis))).toEqual([]);
+  });
+
+  it('ends at once for whoever has no match left', () => {
+    expect(playing(win(start(['a', 'b', 'c']), 1, 'b'))).toEqual(['a', 'b']);
+  });
+});
+
+describe('renewStarts', () => {
+  const four = start(['a', 'b', 'c', 'd'], 100);
+
+  it('gives every match still to start its whole time again', () => {
+    const renewed = renewStarts(four, [], 500);
+    expect(renewed.matches.map((m) => m.readyAt)).toEqual([500, 500, null, null]);
+    expect(missStart(renewed, 0, [true, false], 100 + START_LIMIT_MS)).toBe(renewed);
+  });
+
+  it('leaves live, decided and unknown matches alone', () => {
+    expect(renewStarts(four, [0], 500).matches.map((m) => m.readyAt)).toEqual([100, 500, null, null]);
+    const one = play(four, 0, 'a', [0, 0], 0, 200);
+    const renewed = renewStarts(one, [], 500);
+    expect(renewed.matches[0]).toBe(one.matches[0]);
+    expect(renewed.matches.map((m) => m.readyAt)).toEqual([null, 500, null, null]);
+    expect(renewStarts(four, [0, 1], 500)).toBe(four);
+    const end = finish(four);
+    expect(renewStarts(end, [], 500)).toBe(end);
   });
 });
 

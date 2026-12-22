@@ -2,6 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { squareName } from '../src/shared/games/knight-tour';
 import type { GameId, PublicState } from '../src/shared/protocol';
 import type { DuelGameId } from '../src/shared/games/duels';
+import { knockoutOver, thirdPlaceMatch } from '../src/shared/competition/knockout';
+import { act, bracket, cup, resignGame, room, seatsOf, type Cup } from './competition-games';
 import { duelState, duelTable, openChessGame, playDuel, rejected, reviewsStored, shortCheckersWin, type Table } from './duel-games';
 import { Client, createRoom, makePersistDir, removeDir, startTestWorker, wait, type TestWorker } from './helpers';
 import { knightTour, squareSolution } from './solvers';
@@ -198,5 +200,78 @@ describe('storage writes of the room itself', () => {
     const again = await duelState(a, { t: 'pick', game: 'chess' }, (d) => d.outcome === null);
     expect(again).toMatchObject({ round: ended.round + 1, plies: 0 });
     expect((await rowsWritten(code)) - before).toBe(1);
+  });
+});
+
+// Rows of a game for two ended after one move: its insert, its end and the two stored verdicts.
+const LOOSE_GAME_ROWS = 4;
+const KNOCKOUT_GAME_ROWS = LOOSE_GAME_ROWS + 1;
+
+async function spent(code: string, work: () => Promise<unknown>): Promise<number> {
+  const before = await rowsWritten(code);
+  await work();
+  return (await rowsWritten(code)) - before;
+}
+
+// Both entrants start and give up, one after the other.
+async function twoAttempts({ code, players }: Cup): Promise<void> {
+  for (const c of players) {
+    await act(c, { t: 'start' }, players, (s) => s.trial!.attempts.some((x) => x.playerId === c.playerId));
+    await act(c, { t: 'quit' }, players, (s) => s.trial!.attempts.some((x) => x.playerId === c.playerId && x.status === 'quit'));
+  }
+  await reviewsStored(tw.origin, code, 2);
+}
+
+describe('storage writes per competition', () => {
+  it('opens a race or a knockout for the row that picking a game costs', async () => {
+    const { code, players } = await room(tw.origin, open, 2);
+    const [a] = players as [Client, Client];
+    const picked = await spent(code, () => act(a, { t: 'pick', game: 'magic-square' }, players, (s) => s.game === 'magic-square'));
+    const race = await spent(code, () => act(a, { t: 'compete', game: 'magic-square' }, players, (s) => s.competition?.format === 'race'));
+    const knockout = await spent(code, () => act(a, { t: 'compete', game: 'chess' }, players, (s) => s.competition?.format === 'knockout'));
+    console.info(`rows written to pick a game: ${picked}, open a race: ${race}, open a knockout: ${knockout}`);
+    expect([picked, race, knockout]).toEqual([1, 1, 1]);
+  });
+
+  it('adds one row to the attempts of a whole race for two', async () => {
+    const measure = async (t: 'pick' | 'compete'): Promise<number> => {
+      const made = await room(tw.origin, open, 2);
+      return spent(made.code, async () => {
+        await act(made.players[0]!, { t, game: 'magic-square' }, made.players, (s) => s.game === 'magic-square');
+        await twoAttempts(made);
+      });
+    };
+    const loose = await measure('pick');
+    const raced = await measure('compete');
+    console.info(`rows written for two attempts after a pick: ${loose}, as a race: ${raced}`);
+    expect([loose, raced]).toEqual([7, 8]);
+  });
+
+  it('writes one row more per knockout game than for a loose one', async () => {
+    const table = await duelTable(tw.origin, 'chess', open);
+    const loose = await spent(table.code, async () => {
+      await playDuel(table, ['e2e4']);
+      await duelState(table.players[0], { t: 'quit' }, (d) => d.outcome !== null);
+      await reviewsStored(tw.origin, table.code, 2);
+    });
+    const { code, players } = await cup(tw.origin, open, 2);
+    const inCup = await spent(code, async () => {
+      await resignGame(players, 0, players[0]!);
+      await reviewsStored(tw.origin, code, 2);
+    });
+    console.info(`rows written for a one-move game: loose ${loose}, in a knockout ${inCup}`);
+    expect([loose, inCup]).toEqual([LOOSE_GAME_ROWS, KNOCKOUT_GAME_ROWS]);
+  });
+
+  it('writes a whole knockout of four as its opening and four games', async () => {
+    const { code, players } = await room(tw.origin, open, 4);
+    const used = await spent(code, async () => {
+      const opened = await act(players[0]!, { t: 'compete', game: 'chess' }, players, (s) => s.competition !== null);
+      for (const match of [0, 1, 2, thirdPlaceMatch(bracket(opened))!]) await resignGame(players, match, seatsOf(players, match)[0]);
+      expect(knockoutOver(bracket(await act(players[0]!, { t: 'watch', match: 2 }, [players[0]!], () => true)))).toBe(true);
+      await reviewsStored(tw.origin, code, 8);
+    });
+    console.info(`rows written for a knockout of four (4 games): ${used}`);
+    expect(used).toBe(1 + 4 * KNOCKOUT_GAME_ROWS);
   });
 });
