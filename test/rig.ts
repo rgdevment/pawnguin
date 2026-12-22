@@ -18,7 +18,7 @@ export class Rig {
   readonly open: Client[] = [];
   private readonly dirs = [makePersistDir(), makePersistDir(), makePersistDir()];
 
-  constructor(private readonly options: { duelClockMs?: number } = {}) {}
+  constructor(private readonly options: { duelClockMs?: number; seatGraceMs?: number } = {}) {}
 
   private startRoom(): Promise<TestWorker> {
     return startTestWorker(this.dirs[1]!, 'wrangler.jsonc', this.dirs[2], this.options);

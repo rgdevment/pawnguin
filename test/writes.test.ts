@@ -247,6 +247,21 @@ describe('storage writes per competition', () => {
     expect([loose, raced]).toEqual([7, 8]);
   });
 
+  it('writes one row when an entrant leaves a race before starting and one when they come back', async () => {
+    const { code, players } = await cup(tw.origin, open, 2, 'magic-square');
+    const [a, b] = players as [Client, Client];
+    const left = await spent(code, async () => {
+      const gone = a.nextState((s) => s.players.some((p) => p.id === b.playerId && !p.online));
+      await b.close();
+      await gone;
+    });
+    const back = await spent(code, async () => {
+      open.push(await Client.join(tw.origin, code, 'P1', b.token));
+    });
+    console.info(`rows written to leave a race before starting: ${left}, to come back: ${back}`);
+    expect([left, back]).toEqual([1, 1]);
+  });
+
   it('writes one row more per knockout game than for a loose one', async () => {
     const table = await duelTable(tw.origin, 'chess', open);
     const loose = await spent(table.code, async () => {

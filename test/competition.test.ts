@@ -4,7 +4,7 @@ import { podium } from '../src/shared/competition/podium';
 import { raceStandings } from '../src/shared/competition/race';
 import { parseClientMessage, type PublicState } from '../src/shared/protocol';
 import { act, bracket, cup, finishGame, mateGame, plies, resignGame, room, seatsOf, type Cup } from './competition-games';
-import { FOOLS_MATE, rejected } from './duel-games';
+import { FOOLS_MATE, duelState, duelTable, playDuel, rejected, reviewsStored } from './duel-games';
 import { wait, type Client } from './helpers';
 import { Rig, lastState, play, quit, squareBoard, startAttempt } from './rig';
 import { squareSolution } from './solvers';
@@ -23,6 +23,13 @@ describe('competition messages', () => {
     for (const match of [0, 1, 62]) expect(parse({ t: 'watch', match, extra: 1 })).toEqual({ t: 'watch', match });
     for (const match of [-1, 0.5, '0', null, undefined, [0]]) expect(parse({ t: 'watch', match })).toBeNull();
     expect(parseClientMessage('{"t":"watch","match":1e999}')).toBeNull();
+  });
+
+  it('takes the round of a move only as an integer', () => {
+    expect(parse({ t: 'move', move: 'e2e4' })).toStrictEqual({ t: 'move', move: 'e2e4' });
+    for (const round of [1, 7]) expect(parse({ t: 'move', move: 'e2e4', round })).toStrictEqual({ t: 'move', move: 'e2e4', round });
+    for (const round of [0.5, '3', null, [1], {}]) expect(parse({ t: 'move', move: 'e2e4', round })).toBeNull();
+    expect(parseClientMessage('{"t":"move","move":"e2e4","round":1e999}')).toBeNull();
   });
 
   it('takes close and withdraw, dropping extra fields', () => {
@@ -52,6 +59,8 @@ async function race(size: number): Promise<Cup> {
 const closed = (s: PublicState): boolean => s.competition?.format === 'race' && s.competition.closed;
 const standings = (s: PublicState) => raceStandings('magic-square', s.trial!.attempts).map(({ run, place }) => [run.playerId, place]);
 const ids = (clients: readonly Client[]) => clients.map((c) => c.playerId).sort();
+// Comfortably past the seat grace of the test worker.
+const PAST_GRACE_MS = 500;
 
 async function fakeAnswers(verdict: 'ok' | 'reject'): Promise<void> {
   await fetch(`${rig.fake.origin}/_config`, { method: 'POST', body: JSON.stringify({ body: { verdict, reasons: [] } }) });
@@ -156,7 +165,11 @@ describe('race', () => {
     const gone = a.nextState((s) => s.players.some((p) => p.id === c.playerId && !p.online));
     await c.close();
     expect(closed(await gone)).toBe(false);
-    await act(b, { t: 'quit' }, [a, b], closed);
+    await quit(b);
+    await wait(PAST_GRACE_MS);
+    a.send({ t: 'flag' });
+    await a.sync();
+    expect(closed(lastState(a))).toBe(true);
     const back = await rig.join(code, 'P2', c.token);
     expect(closed(lastState(back))).toBe(true);
     await rejected(back, { t: 'start' }, 'competition-over');
@@ -167,10 +180,11 @@ describe('race', () => {
       await startAttempt(x);
       await quit(x);
     }
-    expect(closed(lastState(d))).toBe(false);
-    const over = d.nextState(closed);
+    const left = d.nextState((s) => s.players.some((p) => p.id === f.playerId && !p.online));
     await f.close();
-    await over;
+    expect(closed(await left)).toBe(false);
+    await wait(PAST_GRACE_MS);
+    await act(d, { t: 'flag' }, [d, e], closed);
   });
 
   it('closes early with whoever took part and is called off when nobody did', async () => {
@@ -213,6 +227,58 @@ describe('race', () => {
       [b.playerId, 1],
       [a.playerId, null],
     ]);
+  });
+});
+
+describe('a move sent for a game already over', () => {
+  it('does not open the rematch', async () => {
+    const { players } = await newCup(2);
+    const [a, b] = players as [Client, Client];
+    const first = lastState(a).duel!.round;
+    const seats = seatsOf(players, 0);
+    await plies(players, 0, ['e2e4']);
+    await act(seats[0], { t: 'draw' }, players, (s) => s.duel?.drawOffer === 0);
+    await finishGame(players, 0, seats[1], { t: 'draw' });
+    const [opener] = seatsOf(players, 0);
+
+    await rejected(opener, { t: 'move', move: 'e2e4', round: first }, 'game-over');
+    await opener.sync();
+    expect(lastState(a)).toMatchObject({ competition: { live: [] }, duel: { plies: 0 } });
+    expect(lastState(b).duel!.plies).toBe(0);
+    const round = lastState(opener).duel!.round;
+    await act(opener, { t: 'move', move: 'e2e4', round }, players, (s) => s.duel?.plies === 1);
+  });
+
+  it('does not open the next match', async () => {
+    const { players } = await newCup(4);
+    const winner = seatsOf(players, 0)[0];
+    const old = lastState(winner).duel!.round;
+    await resignGame(players, 1, seatsOf(players, 1)[1]);
+    const semis = bracket(await resignGame(players, 0, seatsOf(players, 0)[1]));
+    expect(seatsOf(players, finalMatch(semis))[0]).toBe(winner);
+    const round = lastState(winner).duel!.round;
+    expect(round).toBeGreaterThan(old);
+
+    await rejected(winner, { t: 'move', move: 'e2e4', round: old }, 'game-over');
+    await winner.sync();
+    expect(lastState(winner)).toMatchObject({ competition: { live: [] }, duel: { round, plies: 0 } });
+    await act(winner, { t: 'move', move: 'e2e4', round }, [winner], (s) => s.duel?.plies === 1);
+  });
+
+  it.each([true, false])('does not open the next game for two, with its round sent: %s', async (sendsRound) => {
+    const table = await duelTable(rig.room.origin, 'chess', rig.open);
+    const [a, b] = table.players;
+    await playDuel(table, ['e2e4']);
+    const ended = await duelState(a, { t: 'quit' }, (d) => d.outcome !== null);
+    const again = await duelState(a, { t: 'reset' }, (d) => d.outcome === null);
+    expect(again.round).toBeGreaterThan(ended.round);
+    const opener = again.players[0] === a.playerId ? a : b;
+
+    await rejected(opener, { t: 'move', move: 'e2e4', round: ended.round }, 'game-over');
+    await opener.sync();
+    expect(lastState(opener).duel).toMatchObject({ round: again.round, plies: 0 });
+    const move = { t: 'move', move: 'e2e4', ...(sendsRound ? { round: again.round } : {}) };
+    await duelState(opener, move, (d) => d.plies === 1);
   });
 });
 
@@ -446,6 +512,70 @@ describe('a room restart', () => {
     await startAttempt(c2);
     await act(c2, { t: 'quit' }, [a2, b2, c2], closed);
   });
+});
+
+describe('an entrant who drops before starting', () => {
+  const grace = 5000;
+  let patient: Rig;
+
+  beforeAll(async () => {
+    patient = await new Rig({ seatGraceMs: grace }).start();
+  });
+
+  afterAll(async () => {
+    await patient?.stop();
+  });
+
+  // Everyone but the last has played.
+  async function pendingRace() {
+    const made = await cup(patient.room.origin, patient.open, 3, 'magic-square');
+    const [a, b, c] = made.players as [Client, Client, Client];
+    for (const x of [a, b]) {
+      await startAttempt(x);
+      await quit(x);
+    }
+    await reviewsStored(patient.room.origin, made.code, 2);
+    return { code: made.code, watcher: a, pending: c };
+  }
+
+  async function stillOpen(watcher: Client): Promise<void> {
+    watcher.send({ t: 'flag' });
+    await watcher.sync();
+    expect(closed(lastState(watcher))).toBe(false);
+  }
+
+  it('can still start after coming back within the grace', async () => {
+    const { code, watcher, pending } = await pendingRace();
+    const gone = watcher.nextState((s) => s.players.some((p) => p.id === pending.playerId && !p.online));
+    await pending.close();
+    expect(closed(await gone)).toBe(false);
+    await stillOpen(watcher);
+    const back = await patient.join(code, 'P2', pending.token);
+    expect(closed(lastState(back))).toBe(false);
+    await startAttempt(back);
+  });
+
+  it('keeps the turn for the grace when the room restarts and somebody else returns first', async () => {
+    const returns = await pendingRace();
+    const stays = await pendingRace();
+    // The restart drops the sockets still open: nobody here closes theirs first.
+    await patient.restartRoom();
+
+    const slept = await patient.writes(returns.code);
+    const first = await patient.join(returns.code, 'P0', returns.watcher.token);
+    await stillOpen(first);
+    const held = await patient.writes(returns.code);
+    const back = await patient.join(returns.code, 'P2', returns.pending.token);
+    const returned = await patient.writes(returns.code);
+    console.info(`rows written to hold a pending entrant after a restart: ${held - slept}, to come back: ${returned - held}`);
+    expect([held - slept, returned - held]).toEqual([1, 1]);
+    await startAttempt(back);
+
+    const alone = await patient.join(stays.code, 'P0', stays.watcher.token);
+    await stillOpen(alone);
+    await wait(grace + 500);
+    await act(alone, { t: 'flag' }, [alone], closed);
+  }, 30_000);
 });
 
 describe('a knockout with a short clock', () => {

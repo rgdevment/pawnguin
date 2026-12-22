@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Lookup } from '../src/client/views/competitors';
 import { matchText, myStatus, roundName } from '../src/client/views/knockout';
 import {
+  RETURN_GRACE_MS,
   START_LIMIT_MS,
   createKnockout,
   finalMatch,
@@ -17,6 +18,7 @@ import {
   readyMatches,
   recordGame,
   renewStarts,
+  rivalBack,
   stillPlaying,
   thirdPlaceMatch,
   winnerOf,
@@ -276,6 +278,42 @@ describe('missStart', () => {
   it('does nothing on a decided match', () => {
     const end = win(two, 0, 'a');
     expect(missStart(end, 0, [false, true], late * 2)).toBe(end);
+  });
+});
+
+describe('rivalBack', () => {
+  // `a` opens the first game.
+  const two = start(['a', 'b'], 1000);
+  const late = 1000 + START_LIMIT_MS;
+
+  it('leaves time to open when the rival returns at the last moment', () => {
+    const at = late - 10_000;
+    const moved = rivalBack(two, 'b', at);
+    expect(moved.matches[0]!.readyAt).toBe(at + RETURN_GRACE_MS - START_LIMIT_MS);
+    expect(missStart(moved, 0, [true, true], late)).toBe(moved);
+    expect(missStart(moved, 0, [true, true], at + RETURN_GRACE_MS - 1)).toBe(moved);
+    expect(missStart(moved, 0, [true, true], at + RETURN_GRACE_MS).matches[0]).toMatchObject({ winner: 1, decision: 'no-show' });
+  });
+
+  it('changes nothing for a rival back with time to spare', () => {
+    const edge = late - RETURN_GRACE_MS;
+    expect(rivalBack(two, 'b', 1000)).toBe(two);
+    expect(rivalBack(two, 'b', edge)).toBe(two);
+    expect(rivalBack(two, 'b', edge + 1).matches[0]!.readyAt).toBe(1001);
+  });
+
+  it('changes nothing for whoever has to open, the sides swapping in a rematch', () => {
+    expect(rivalBack(two, 'a', late - 1)).toBe(two);
+    const drawn = play(two, 0, null, [0, 0], 0, 1000);
+    expect(rivalBack(drawn, 'b', late - 1)).toBe(drawn);
+    expect(rivalBack(drawn, 'a', late - 1).matches[0]!.readyAt).toBe(late - 1 + RETURN_GRACE_MS - START_LIMIT_MS);
+  });
+
+  it('changes nothing for whoever has no game ready', () => {
+    const three = start(names(3), 1000);
+    for (const id of ['z', 'p0']) expect(rivalBack(three, id, late - 1)).toBe(three);
+    const end = win(two, 0, 'a');
+    for (const id of ['a', 'b']) expect(rivalBack(end, id, late - 1)).toBe(end);
   });
 });
 
