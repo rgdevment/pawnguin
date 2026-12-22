@@ -20,7 +20,7 @@ export const HUMAN_SIGNALS = { webdriver: false, trustedClick: true };
 
 const limiter = (id: string) => ({ type: 'ratelimit', namespace_id: id, simple: { limit: 1_000_000, period: 60 } }) as const;
 
-export async function startRankingWorker(persist: string): Promise<TestWorker> {
+export async function startRankingWorker(persist: string, options: { registry?: string; debugReviews?: boolean } = {}): Promise<TestWorker> {
   const port = await freePort();
   const inspectorPort = await freePort();
   const worker = await startWorker({
@@ -36,12 +36,13 @@ export async function startRankingWorker(persist: string): Promise<TestWorker> {
       TURNSTILE_SECRET: { type: 'plain_text', value: '1x0000000000000000000000000000000AA' },
       ADMIN_TOKEN: { type: 'plain_text', value: ADMIN },
       DEBUG_RECORDS: { type: 'plain_text', value: '1' },
+      ...(options.debugReviews ? { DEBUG_REVIEWS: { type: 'plain_text' as const, value: '1' } } : {}),
     },
     dev: {
       server: { hostname: '127.0.0.1', port },
       inspector: { port: inspectorPort },
       persist,
-      registry: join(persist, 'registry'),
+      registry: options.registry ?? join(persist, 'registry'),
       logLevel: process.env.TEST_WORKER_LOGS ? 'debug' : 'error',
     } as never,
   });

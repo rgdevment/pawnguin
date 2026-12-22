@@ -6,7 +6,8 @@ import { TICKET_START_WINDOW_MS, issueTicket, readTicket, startedInWindow } from
 import { isAutomated, parseSignals } from '../src/server/security/signals';
 import { verifyTurnstile } from '../src/server/security/turnstile';
 import type { AnticheatResult } from '../src/anticheat/contract';
-import { boardKey, compareMarks, isBetter, markFrom } from '../src/shared/boards';
+import { RANKED_BOARDS, boardGame, boardKey, compareMarks, isBetter, markFrom, sizedBoard } from '../src/shared/boards';
+import { randomTrialSeed } from '../src/server/games/seeds';
 
 const SECRET = 'unit-secret';
 const DUMMY = 'XXXX.DUMMY.TOKEN.XXXX';
@@ -44,6 +45,26 @@ describe('boardKey', () => {
     }
     expect(boardKey('knight-tour', null)).toBeNull();
     expect(boardKey('knight-tour', undefined)).toBeNull();
+  });
+});
+
+describe('sizedBoard', () => {
+  it('names the board of a ranked size and nothing else', () => {
+    expect(sizedBoard('knight-tour', 5)).toBe('knight-tour-5');
+    expect(sizedBoard('magic-square', 4)).toBe('magic-square-4');
+    for (const [game, size] of [['knight-tour', 4], ['knight-tour', 9], ['magic-square', 5], ['magic-square', 8], ['knight-tour', 5.5]] as const) {
+      expect(sizedBoard(game, size), `${game} ${size}`).toBeNull();
+    }
+  });
+
+  it.each(RANKED_BOARDS)('real seeds of %s map back to it', (board) => {
+    const game = boardGame(board);
+    const size = Number(board.at(-1));
+    expect(sizedBoard(game, size)).toBe(board);
+    for (let i = 0; i < 200; i++) {
+      const seed = randomTrialSeed(game, size);
+      expect(boardKey(game, seed), seed).toBe(board);
+    }
   });
 });
 
