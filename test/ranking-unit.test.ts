@@ -18,8 +18,8 @@ describe('boardKey', () => {
     expect(boardKey('knight-tour', 'a1')).toBe('knight-tour-8');
     expect(boardKey('knight-tour', '5:a1')).toBe('knight-tour-5');
     expect(boardKey('knight-tour', '6:c3')).toBe('knight-tour-6');
-    expect(boardKey('knight-tour', '7:h8')).toBe('knight-tour-7');
     expect(boardKey('knight-tour', '8:d4')).toBe('knight-tour-8');
+    expect(boardKey('knight-tour', '7:h8')).toBeNull();
   });
   it('maps magic square seeds to their order', () => {
     expect(boardKey('magic-square', '3')).toBe('magic-square-3');
