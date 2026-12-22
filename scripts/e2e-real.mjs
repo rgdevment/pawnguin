@@ -1,5 +1,5 @@
-// Plays one knight's tour attempt against the private anticheat running beside this Worker, and fails
-// unless the room's verdict came from that Worker rather than from the empty fallback.
+// Plays the trials, checkers and chess against the private anticheat running beside this Worker, each in its own room at the same time.
+// Fails unless each player's verdict is `ok` and came from that Worker rather than from the empty fallback.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -10,6 +10,11 @@ import { setTimeout as sleep } from 'node:timers/promises';
 const anticheatDir = resolve(process.env.ANTICHEAT_DIR ?? '../pawnguin-anticheat');
 const anticheatConfig = resolve(anticheatDir, 'wrangler.jsonc');
 const FILES = 'abcdefgh';
+const LO_SHU = [2, 7, 6, 9, 5, 1, 4, 3, 8];
+const CHECKERS_WIN =
+  'c3-b4 f6-g5 g3-h4 b6-c5 h4xf6 g7xe5 e3-d4 e5xc3xa5 b2-c3 a7-b6 f2-g3 h6-g5 e1-f2 g5-f4 g3xe5 d6xf4 c3-b4 a5xc3xe1xg3 a3-b4 c5xa3 a1-b2 b8-a7 c1-d2 a3xc1xe3 g1-f2 g3xe1 h2-g3 e1xh4';
+const FOOLS_MATE = 'f2f3 e7e5 g2g4 d8h4';
+const OPENING = 'e2e4 e7e5 g1f3 b8c6';
 
 function fail(message) {
   console.error(`\n✖ e2e:real failed: ${message}\n`);
@@ -75,48 +80,128 @@ async function run() {
   const binding = output.split('\n').find((line) => line.includes('env.ANTICHEAT')) ?? '';
   console.log(`binding: ${binding.replace(/\x1b\[[0-9;]*m/g, '').trim()}`);
 
+  const games = [
+    ["knight's tour, given up", () => knightTour(origin)],
+    ['magic square, solved', () => magicSquare(origin)],
+    ['checkers, won by black', () => duel(origin, 'checkers', CHECKERS_WIN, { kind: 'win', seat: 1, reason: 'no-moves' })],
+    ['chess, won by black', () => duel(origin, 'chess', FOOLS_MATE, { kind: 'win', seat: 1, reason: 'checkmate' })],
+    ['chess, drawn by agreement', () => duel(origin, 'chess', OPENING, { kind: 'draw', reason: 'agreement' }, agreeToDraw)],
+  ];
+  const results = await Promise.allSettled(games.map(([, play]) => play()));
+  const problems = results.flatMap((result, i) => {
+    const [name] = games[i];
+    const reviews = result.value ?? [];
+    const found = result.status === 'rejected' ? [String(result.reason?.message ?? result.reason)] : reviews.flatMap(problemOf);
+    console.log(`${found.length === 0 ? '✔' : '✖'} ${name}`);
+    for (const { attempt_id: id, verdict, source, reasons } of reviews) console.log(`    ${id}: verdict ${verdict}, source ${source}, reasons ${reasons}`);
+    return found.map((problem) => `${name}: ${problem}`);
+  });
+  if (problems.length > 0) throw new Error(problems.join('\n  '));
+  console.log('\n✔ e2e:real: every room got its verdicts from the real anticheat.');
+}
+
+async function newRoom(origin) {
   const created = await fetch(`${origin}/api/rooms`, { method: 'POST' });
   if (created.status !== 201) throw new Error(`creating a room answered ${created.status}`);
   const { code } = await created.json();
-  const socket = await openSocket(`${origin.replace('http', 'ws')}/api/rooms/${code}/ws`);
-
-  socket.send({ t: 'hello', name: 'e2e' });
-  await socket.next((m) => m.t === 'welcome');
-  socket.send({ t: 'pick', game: 'knight-tour' });
-  await socket.next((m) => m.t === 'state' && m.state.game === 'knight-tour');
-  socket.send({ t: 'start' });
-  let state = (await socket.next((m) => m.t === 'state' && m.state.trial?.mine)).state;
-
-  for (let jump = 0; jump < 5; jump++) {
-    const { size, path } = state.trial.mine;
-    const targets = knightTargets(path.at(-1), size, new Set(path));
-    if (targets.length === 0) break;
-    await sleep(700 + Math.random() * 900);
-    socket.send({ t: 'move', move: { to: squareName(targets[0], size) }, clientTime: Date.now() });
-    state = (await socket.next((m) => m.t === 'state' && m.state.trial?.mine?.path.length === path.length + 1)).state;
-  }
-  socket.send({ t: 'quit' });
-  await socket.next((m) => m.t === 'state' && m.state.trial?.attempts[0]?.status !== 'playing');
-  socket.close();
-
-  const review = await waitForReview(`${origin}/api/rooms/${code}/reviews`);
-  console.log(`attempt ${review.attempt_id}: verdict ${review.verdict}, source ${review.source}, reasons ${review.reasons}`);
-  if (review.source !== 'service') {
-    throw new Error(`the verdict came from "${review.source}", not from pawnguin-anticheat: the service binding is not connected.`);
-  }
-  if (review.verdict === 'suspect') console.warn('verdict is "suspect": check that .dev.vars in the anticheat has every value set.');
-  console.log('\n✔ e2e:real: the room got its verdict from the real anticheat.');
+  const join = async (name) => {
+    const socket = await openSocket(`${origin.replace('http', 'ws')}/api/rooms/${code}/ws`);
+    const welcome = socket.next((m) => m.t === 'welcome');
+    socket.send({ t: 'hello', name });
+    return { ...socket, id: (await welcome).you.id };
+  };
+  return { code, join };
 }
 
-async function waitForReview(url) {
+// Sends a message and resolves with the first state that shows its effect.
+async function act(player, message, seen) {
+  const next = player.next((m) => m.t === 'state' && seen(m.state));
+  player.send(message);
+  return (await next).state;
+}
+
+// Uneven pauses, mostly short with some long ones: a steady pace reads as a machine.
+function think() {
+  return sleep(500 + 1700 * Math.random() ** 2);
+}
+
+async function knightTour(origin) {
+  const room = await newRoom(origin);
+  const player = await room.join('e2e');
+  await act(player, { t: 'pick', game: 'knight-tour' }, (s) => s.game === 'knight-tour');
+  let state = await act(player, { t: 'start' }, (s) => s.trial?.mine);
+  for (let jump = 0; jump < 5; jump++) {
+    const { size, path } = state.trial.mine;
+    const [target] = knightTargets(path.at(-1), size, new Set(path));
+    if (target === undefined) break;
+    await think();
+    const move = { t: 'move', move: { to: squareName(target, size) }, clientTime: Date.now() };
+    state = await act(player, move, (s) => s.trial?.mine?.path.length === path.length + 1);
+  }
+  if (state.trial.attempts[0]?.status === 'playing') await act(player, { t: 'quit' }, (s) => s.trial?.attempts[0]?.status === 'quit');
+  player.close();
+  return waitForReviews(origin, room.code, 1);
+}
+
+async function magicSquare(origin) {
+  const room = await newRoom(origin);
+  const player = await room.join('e2e');
+  await act(player, { t: 'pick', game: 'magic-square' }, (s) => s.game === 'magic-square');
+  let state = await act(player, { t: 'start' }, (s) => s.trial?.mine);
+  const { cells, fixed } = state.trial.mine;
+  const solution = loShuSymmetries().find((grid) => fixed.every((cell) => grid[cell] === cells[cell]));
+  if (!solution) throw new Error(`no solution fits the given cells ${JSON.stringify(cells)}`);
+  for (const [cell, value] of solution.entries()) {
+    if (fixed.includes(cell)) continue;
+    await think();
+    state = await act(player, { t: 'move', move: { cell, value }, clientTime: Date.now() }, (s) => s.trial?.mine?.cells[cell] === value);
+  }
+  const { status } = state.trial.attempts[0];
+  if (status !== 'won') throw new Error(`the solved square ended as "${status}"`);
+  player.close();
+  return waitForReviews(origin, room.code, 1);
+}
+
+async function duel(origin, game, codes, expected, finish) {
+  const room = await newRoom(origin);
+  const players = [await room.join('Ann'), await room.join('Bob')];
+  await act(players[0], { t: 'pick', game }, (s) => s.game === game);
+  for (const [seat, player] of players.entries()) await act(player, { t: 'sit' }, (s) => s.seats[seat] === player.id);
+  let state;
+  for (const [ply, move] of codes.split(' ').entries()) {
+    await think();
+    state = await act(players[ply % 2], { t: 'move', move, clientTime: Date.now() }, (s) => s.duel?.plies === ply + 1);
+  }
+  if (finish) state = await finish(players);
+  const outcome = JSON.stringify(state.duel.outcome);
+  if (outcome !== JSON.stringify(expected)) throw new Error(`ended as ${outcome}, not ${JSON.stringify(expected)}`);
+  players.forEach((player) => player.close());
+  return waitForReviews(origin, room.code, 2);
+}
+
+async function agreeToDraw([ann, bob]) {
+  await act(ann, { t: 'draw' }, (s) => s.duel?.drawOffer === 0);
+  await think();
+  return act(bob, { t: 'draw' }, (s) => s.duel?.outcome);
+}
+
+function problemOf({ attempt_id: id, verdict, source, reasons, duel }) {
+  if (source !== 'service') return [`${id} got its verdict from "${source}": the service binding is not connected`];
+  if (verdict !== 'ok') return [`${id} is "${verdict}" for ${reasons}; if every verdict is "suspect", check the values in the anticheat's .dev.vars`];
+  // One player's moves cannot prove how a game for two ended, and the anticheat says so.
+  if (duel && !JSON.parse(reasons).includes('replay:result_unverified')) return [`${id} lacks replay:result_unverified: ${reasons}`];
+  return [];
+}
+
+async function waitForReviews(origin, code, players) {
   const end = Date.now() + 10_000;
   for (;;) {
-    const res = await fetch(url);
+    const res = await fetch(`${origin}/api/rooms/${code}/reviews`);
     if (res.status === 404) throw new Error('reviews endpoint is off: DEBUG_REVIEWS did not reach the Worker');
     const rows = await res.json();
-    if (rows.length > 0) return rows[0];
-    if (Date.now() > end) throw new Error('no review stored 10 s after the attempt ended');
-    await sleep(200);
+    if (rows.length >= players) return rows.map((row) => ({ ...row, duel: players === 2 }));
+    if (Date.now() > end) throw new Error(`${rows.length} of ${players} verdicts stored 10 s after the game ended`);
+    await sleep(300);
   }
 }
 
@@ -156,4 +241,12 @@ function knightTargets(from, size, visited) {
     .filter(([f, r]) => f >= 0 && f < size && r >= 0 && r < size)
     .map(([f, r]) => r * size + f)
     .filter((index) => !visited.has(index));
+}
+
+function loShuSymmetries() {
+  const turn = (grid) => grid.map((_, i) => grid[(2 - (i % 3)) * 3 + Math.floor(i / 3)]);
+  const mirror = (grid) => grid.map((_, i) => grid[Math.floor(i / 3) * 3 + 2 - (i % 3)]);
+  const turned = [LO_SHU];
+  while (turned.length < 4) turned.push(turn(turned.at(-1)));
+  return [...turned, ...turned.map(mirror)];
 }
