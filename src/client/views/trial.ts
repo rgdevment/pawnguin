@@ -3,6 +3,7 @@ import type { TrialBoard } from '../../shared/games/trials';
 import { raceStandings } from '../../shared/competition/race';
 import { h } from '../dom';
 import { playersLookup } from './competitors';
+import { groupMarksView } from './group-marks';
 import { raceView } from './race';
 import { colorOf, darkClass, nameOf, primaryClass, secondaryClass, type GameView, type ViewContext } from './types';
 
@@ -50,6 +51,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
   const roundButton = h('button', { type: 'button', class: darkClass }, 'Nueva ronda');
   roundButton.addEventListener('click', () => ctx.send({ t: state?.mode === 'solo' ? 'start' : 'reset' }));
   const race = raceView(ctx);
+  const records = groupMarksView();
   const listHeading = h('h2', { class: 'font-display text-xl font-semibold' }, spec.listTitle);
   const roundHint = h('p', { class: 'text-sm text-muted' });
 
@@ -76,6 +78,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
       race.el,
       roundButton,
       roundHint,
+      records.el,
     ),
   );
 
@@ -111,6 +114,8 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
         ? 'Abre otra ronda con un tablero nuevo cuando todos terminen.'
         : `${nameOf(next, next.host)} abre la próxima ronda.`;
     roundHint.hidden = solo || racing !== null;
+    records.el.hidden = solo;
+    if (!solo) records.render(trial, me, playersLookup(next, me));
     if (racing) renderRace(next, trial, racing);
     else renderList(next, trial);
     tick();

@@ -42,6 +42,8 @@ A game of checkers or chess is one row for both players, written with the first 
 
 A competition lives in the room's game record, which already gets written when a game is picked, so opening one costs that same row. A race adds one row when it ends, since its order comes from the attempts. A knockout adds one per game, written together with the game's own last row, and one per withdrawal, match nobody started or rival back at the last moment. Leaving a race before starting writes one row, and coming back another; a restart counts as leaving. Each of its games takes a round number of its own, reserved when the draw is made. After a restart the bracket is as it was, games being played go back to their last saved move, and matches still to start get their 2 minutes again.
 
+The best marks of a room, per game and board size, are never stored: they are read from the attempts it already keeps, once per wake and again when an attempt ends or is rejected. Everyone sees the whole table for the board at hand and who leads on the other sizes. They last as long as the room.
+
 ## Anticheat
 
 The anticheat lives in a private Worker; this repository holds only its contract (`src/anticheat/contract.ts`) and the empty fallback. When a round ends, the room sends each player's attempt (every accepted move with its server time) to a service binding named `ANTICHEAT` as `POST /check`, and stores the verdict (`ok`, `suspect` or `reject`) next to the attempt:

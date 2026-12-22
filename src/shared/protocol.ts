@@ -1,3 +1,4 @@
+import type { Mark as BestMark } from './boards';
 import type { KnockoutState } from './competition/knockout';
 import { DUEL_GAME_IDS, isDuelGame, type DuelGameId, type DuelOutcome, type PublicDuelBoard } from './games/duels';
 import { KNIGHT_TOUR_ID } from './games/knight-tour';
@@ -92,12 +93,25 @@ export interface PublicAttempt {
   ranked: boolean;
 }
 
+// A player's best attempt in this room on a board of one size.
+export interface GroupMark extends BestMark {
+  playerId: string;
+  place: number;
+}
+
+export interface SizeMarks {
+  size: number;
+  marks: GroupMark[];
+}
+
 export interface PublicTrial {
   game: TrialGameId;
   round: number;
   size: number;
   attempts: PublicAttempt[];
   mine: TrialBoard | null;
+  // The best marks of the room in this game: everyone's on this size; on the others, the leader's and the player's own.
+  records: SizeMarks[];
 }
 
 // Before the first move `players` are the seats; from then on, whoever started the game.
