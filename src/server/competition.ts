@@ -8,14 +8,15 @@ import {
   type KnockoutState,
 } from '../shared/competition/knockout';
 import { racePhase } from '../shared/competition/race';
+import type { Team } from '../shared/competition/teams';
 import { isDuelGame } from '../shared/games/duels';
 import { otherSeat } from '../shared/games/two-player';
 import type { AttemptStatus, GameId, PublicCompetition } from '../shared/protocol';
-import { randomInt } from './random';
+import { shuffled } from './random';
 
 export type Competition =
-  | { format: 'race'; entrants: string[]; closed: boolean }
-  | { format: 'knockout'; state: KnockoutState };
+  | { format: 'race'; entrants: string[]; closed: boolean; teams?: Team[] }
+  | { format: 'knockout'; state: KnockoutState; teams?: Team[] };
 
 export interface Watch {
   round: number;
@@ -34,12 +35,14 @@ export interface Table {
   players: readonly [string | null, string | null];
 }
 
+// `teams` hold every one of the players, or are null when each plays for themselves.
 // A knockout takes the rounds of all its games at once, so each one keeps its own row and the next round stays free.
-export function openCompetition<G extends Played>(game: G, playerIds: readonly string[], at: number): G {
-  if (!isDuelGame(game.gameId)) return { ...game, competition: { format: 'race', entrants: [...playerIds], closed: false } };
+export function openCompetition<G extends Played>(game: G, playerIds: readonly string[], at: number, teams: Team[] | null): G {
+  const lined = teams ? { teams } : {};
+  if (!isDuelGame(game.gameId)) return { ...game, competition: { format: 'race', entrants: [...playerIds], closed: false, ...lined } };
   const state = createKnockout(shuffled(playerIds), at);
   if (!state) return game;
-  return { ...game, round: game.round + state.matches.length * MAX_GAMES_PER_MATCH, competition: { format: 'knockout', state } };
+  return { ...game, round: game.round + state.matches.length * MAX_GAMES_PER_MATCH, competition: { format: 'knockout', state, ...lined } };
 }
 
 export function knockoutOf({ competition }: Played): KnockoutState | null {
@@ -49,6 +52,15 @@ export function knockoutOf({ competition }: Played): KnockoutState | null {
 export function knockoutRunning(game: Played): boolean {
   const state = knockoutOf(game);
   return state !== null && !knockoutOver(state);
+}
+
+export function competitionOpen(game: Played): boolean {
+  return game.competition?.format === 'race' ? !game.competition.closed : knockoutRunning(game);
+}
+
+// Teams are fixed once the race opens, so whoever arrives later would run for nobody.
+export function mayRace({ competition }: Played, playerId: string): boolean {
+  return competition?.format !== 'race' || !competition.teams || competition.entrants.includes(playerId);
 }
 
 export function entrantsOf({ competition }: Played): readonly string[] {
@@ -103,13 +115,4 @@ export function publicCompetition(game: Played, liveRounds: readonly number[]): 
 
 function firstRound(game: Played, state: KnockoutState): number {
   return game.round - state.matches.length * MAX_GAMES_PER_MATCH;
-}
-
-function shuffled(ids: readonly string[]): string[] {
-  const order = [...ids];
-  for (let i = order.length - 1; i > 0; i--) {
-    const j = randomInt(i + 1);
-    [order[i], order[j]] = [order[j]!, order[i]!];
-  }
-  return order;
 }

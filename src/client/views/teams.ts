@@ -45,6 +45,15 @@ export function teamsLookup(mine: TeamId | null): Lookup {
   };
 }
 
+// Each player in the color of their team; whoever has none keeps their own.
+export function inTeamColors(lookup: Lookup, teams: readonly Team[] | null | undefined): Lookup {
+  if (!teams) return lookup;
+  return (id) => {
+    const team = teamOf(teams, id);
+    return team ? { ...lookup(id), color: TEAM_LOOKS[team].color } : lookup(id);
+  };
+}
+
 function connected({ players, lookup }: TeamsModel): string[] {
   return players.filter((id) => lookup(id).online);
 }
