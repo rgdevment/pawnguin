@@ -53,7 +53,7 @@ The tests run against a fake anticheat (`test/fixtures/anticheat/`) that only re
 npm run e2e:real   # ANTICHEAT_DIR=path/to/pawnguin-anticheat to use another folder
 ```
 
-It starts both Workers with `wrangler dev -c wrangler.jsonc -c ../pawnguin-anticheat/wrangler.jsonc`, plays one attempt and fails unless the verdict came from the real Worker rather than the fallback. In that mode wrangler's binding table shows `[not connected]` for `ANTICHEAT`: the label is about other `wrangler dev` sessions, and the two Workers still talk to each other.
+It starts both Workers with `wrangler dev -c wrangler.jsonc -c ../pawnguin-anticheat/wrangler.jsonc`, plays five games at once in under a minute (a knight's tour, a magic square, checkers, and chess won and drawn), and fails unless each verdict is `ok` and came from the real Worker rather than the fallback. In that mode wrangler's binding table shows `[not connected]` for `ANTICHEAT`: the label is about other `wrangler dev` sessions, and the two Workers still talk to each other.
 
 ## Accounts and solo ranking
 
