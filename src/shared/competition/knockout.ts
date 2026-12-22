@@ -37,6 +37,7 @@ export interface KnockoutState {
 export const MIN_ENTRANTS = 2;
 export const MAX_GAMES_PER_MATCH = 2;
 export const START_LIMIT_MS = 2 * 60_000;
+export const RETURN_GRACE_MS = 30_000;
 
 // `entrants` come already drawn by lot: the first ones get the byes.
 export function createKnockout(entrants: readonly string[], at: number): KnockoutState | null {
@@ -134,6 +135,15 @@ export function missStart(state: KnockoutState, matchId: number, online: readonl
   if (!isReady(match) || at < match.readyAt + START_LIMIT_MS) return state;
   const winner = online[0] === online[1] ? otherSeat(openingSide(state, matchId)) : online[0] ? 0 : 1;
   return settle(replaceMatch(state, matchId, { ...match, readyAt: null, winner, decision: 'no-show' }), at);
+}
+
+// Nobody can open a game without their rival, so one who comes back at the last minute still leaves time to do it.
+export function rivalBack(state: KnockoutState, playerId: string, at: number): KnockoutState {
+  const matchId = readyMatchOf(state, playerId);
+  const match = matchId === null ? undefined : state.matches[matchId];
+  if (matchId === null || !isReady(match) || match.players[openingSide(state, matchId)] === playerId) return state;
+  const readyAt = at + RETURN_GRACE_MS - START_LIMIT_MS;
+  return readyAt <= match.readyAt ? state : replaceMatch(state, matchId, { ...match, readyAt });
 }
 
 // The room was down: matches still to start get their whole time again.

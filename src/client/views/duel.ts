@@ -88,7 +88,8 @@ export function duelView(game: DuelGameId): (ctx: ViewContext) => GameView {
     let confirmTimer: ReturnType<typeof setTimeout> | undefined;
 
     const onMove = (move: string): void => {
-      if (!ctx.send({ t: 'move', move, clientTime: Date.now() })) ctx.toast('Sin conexión. Reintentando…');
+      const round = state?.duel?.round;
+      if (!ctx.send({ t: 'move', move, clientTime: Date.now(), ...(round === undefined ? {} : { round }) })) ctx.toast('Sin conexión. Reintentando…');
     };
     const board = game === 'chess' ? chessBoard(onMove) : checkersBoard(onMove);
 

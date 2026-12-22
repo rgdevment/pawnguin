@@ -45,7 +45,8 @@ export type ClientMessage =
   | { t: 'hello'; name: string; token?: string }
   | { t: 'sit' }
   | { t: 'stand' }
-  | { t: 'move'; move: unknown; clientTime?: number }
+  // `round` is the game for two it was made in.
+  | { t: 'move'; move: unknown; clientTime?: number; round?: number }
   | { t: 'reset' }
   | { t: 'pick'; game: GameId }
   | { t: 'start'; ticket?: string; game?: TrialGameId; size?: number }
@@ -220,11 +221,14 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
       return GAME_IDS.includes(game as GameId) ? { t: 'pick', game: game as GameId } : null;
     }
     case 'move': {
-      const clientTime = msg['clientTime'];
-      if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) {
-        return { t: 'move', move: msg['move'], clientTime };
+      const { move, clientTime, round } = msg;
+      const parsed: Extract<ClientMessage, { t: 'move' }> = { t: 'move', move };
+      if (typeof clientTime === 'number' && Number.isSafeInteger(clientTime) && clientTime > 0) parsed.clientTime = clientTime;
+      if (round !== undefined) {
+        if (typeof round !== 'number' || !Number.isSafeInteger(round)) return null;
+        parsed.round = round;
       }
-      return { t: 'move', move: msg['move'] };
+      return parsed;
     }
     default:
       return null;

@@ -39,7 +39,7 @@ import {
   type DuelOutcome,
   type DuelPosition,
 } from '../shared/games/duels';
-import { MIN_ENTRANTS, missStart, readyMatchOf, readyMatches, recordGame, renewStarts, withdraw, type KnockoutState } from '../shared/competition/knockout';
+import { MIN_ENTRANTS, missStart, readyMatchOf, readyMatches, recordGame, renewStarts, rivalBack, withdraw, type KnockoutState } from '../shared/competition/knockout';
 import { trialReach } from '../shared/competition/race';
 import type { Seat } from '../shared/games/two-player';
 import type { AnticheatResult } from '../anticheat/contract';
@@ -335,13 +335,14 @@ export class Room extends DurableObject<RoomEnv> {
     if (!meta) return ws.close(4404, 'Room closed');
     this.recover(meta);
     this.settleClocks(meta);
+    if (this.settleRace()) this.broadcast();
 
     if (msg.t === 'hello') {
       await this.hello(ws, msg);
     } else {
       const tag = this.tagOf(ws);
       if (!tag) return this.fail(ws, 'hello-first');
-      if (msg.t === 'move') this.move(ws, meta, tag.playerId, msg.move, msg.clientTime);
+      if (msg.t === 'move') this.move(ws, meta, tag.playerId, msg);
       else if (msg.t === 'pick') this.pick(ws, tag.playerId, msg.game);
       else if (msg.t === 'start') this.startAttempt(ws, meta, tag.playerId, msg);
       else if (msg.t === 'quit') this.quit(ws, meta, tag.playerId);
@@ -405,8 +406,10 @@ export class Room extends DurableObject<RoomEnv> {
     }
 
     const tag: SocketTag = { ...current, playerId: player.id };
+    const returning = !this.onlinePlayers().has(player.id);
     ws.serializeAttachment(tag);
     this.clearAway(player.id);
+    if (returning) this.welcomeRival(player.id);
     const snapshot = this.snapshot();
     this.send(ws, { t: 'welcome', you: { id: player.id, name }, token: current ? '' : (token ?? ''), state: this.stateFor(snapshot, tag) });
     this.broadcast(ws, null, snapshot);
@@ -535,10 +538,11 @@ export class Room extends DurableObject<RoomEnv> {
     this.ctx.waitUntil(this.reviewAttempt(meta, ended));
   }
 
-  private move(ws: WebSocket, meta: RoomMeta, playerId: string, rawMove: unknown, clientTime: number | undefined): void {
+  private move(ws: WebSocket, meta: RoomMeta, playerId: string, msg: Extract<ClientMessage, { t: 'move' }>): void {
+    const { move: rawMove, clientTime } = msg;
     const game = this.game();
     if (isTrialGame(game.gameId)) return this.trialMove(ws, meta, game.round, game.gameId, playerId, rawMove, clientTime);
-    if (isDuelGame(game.gameId)) return this.duelMove(ws, meta, game, game.gameId, playerId, rawMove, clientTime);
+    if (isDuelGame(game.gameId)) return this.duelMove(ws, meta, game, game.gameId, playerId, msg);
     const seat = this.seats().indexOf(playerId);
     const move = parseMove(rawMove);
     const at = Date.now();
@@ -657,12 +661,13 @@ export class Room extends DurableObject<RoomEnv> {
     game: GameRecord,
     gameId: DuelGameId,
     playerId: string,
-    rawMove: unknown,
-    clientTime: number | undefined,
+    { move: rawMove, clientTime, round: sentFor }: Extract<ClientMessage, { t: 'move' }>,
   ): void {
     const table = this.tableOf(game, playerId);
     if (!table) return this.reject(ws, 'no-match');
     const { round, players } = table;
+    // The next game may be waiting already: a late move must not open it.
+    if (sentFor !== undefined && sentFor !== round) return this.reject(ws, 'game-over');
     const duel = this.duel(round);
     const seat = players.indexOf(playerId);
     if (seat !== 0 && seat !== 1) return this.reject(ws, 'not-seated');
@@ -823,13 +828,35 @@ export class Room extends DurableObject<RoomEnv> {
     this.broadcast();
   }
 
-  private settleRace(): void {
+  private settleRace(): boolean {
     const game = this.game();
-    if (game.competition?.format !== 'race' || game.competition.closed) return;
+    if (game.competition?.format !== 'race' || game.competition.closed) return false;
     const attempts = this.attempts(game.round).map((a) => ({ playerId: a.player_id, status: a.status as AttemptStatus }));
-    if (raceFinished(game, attempts, this.onlinePlayers())) {
-      this.put<GameRecord>('game', { ...game, competition: { ...game.competition, closed: true } });
+    const online = this.onlinePlayers();
+    if (!raceFinished(game, attempts, (id) => online.has(id) || !this.awayLongEnough(id))) return false;
+    this.put<GameRecord>('game', { ...game, competition: { ...game.competition, closed: true } });
+    return true;
+  }
+
+  private stillToRace(playerId: string): boolean {
+    const game = this.game();
+    if (game.competition?.format !== 'race' || game.competition.closed) return false;
+    return game.competition.entrants.includes(playerId) && !this.attempt(game.round, playerId);
+  }
+
+  // A restart drops everyone at once: whoever was here and is still to race has not been marked as away yet.
+  private holdRacePlaces(): void {
+    for (const id of entrantsOf(this.game())) {
+      if (this.stillToRace(id) && this.ctx.storage.kv.get(`away:${id}`) === undefined) this.markAway(id);
     }
+  }
+
+  private welcomeRival(playerId: string): void {
+    const live = this.liveMatches();
+    this.updateKnockout((state) => {
+      const match = readyMatchOf(state, playerId);
+      return match === null || live.includes(match) ? state : rivalBack(state, playerId, Date.now());
+    });
   }
 
   private withdraw(ws: WebSocket, meta: RoomMeta, playerId: string): void {
@@ -1027,6 +1054,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.coldStart) {
       this.creditDowntime();
       this.updateKnockout((state) => renewStarts(state, this.liveMatches(), Date.now()));
+      this.holdRacePlaces();
     }
     this.recoverReviews(meta);
   }
@@ -1272,7 +1300,7 @@ export class Room extends DurableObject<RoomEnv> {
   private markAway(playerId: string): void {
     if (this.onlinePlayers().has(playerId)) return;
     const playing = this.attempt(this.game().round, playerId)?.status === 'playing';
-    if (!playing && !this.seats().includes(playerId) && !this.runningDuelOf(playerId)) return;
+    if (!playing && !this.seats().includes(playerId) && !this.runningDuelOf(playerId) && !this.stillToRace(playerId)) return;
     this.put(`away:${playerId}`, Date.now());
   }
 

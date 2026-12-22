@@ -12,6 +12,8 @@ import { darkClass, nameOf, secondaryClass, type GameView, type ViewContext } fr
 
 const CONFIRM_MS = 4000;
 const FLAG_RETRY_MS = 1000;
+// How often to ask whether a race still waits for whoever left before starting.
+const RACE_FLAG_MS = 5000;
 // How often to ask about games that nobody may be looking at.
 const UNSEEN_FLAG_MS = 20_000;
 
@@ -89,11 +91,13 @@ export function competitionView(ctx: ViewContext, gameName: string, inner: GameV
     if (!state) return;
     const { competition } = state;
     const ended = over();
-    const current: Screen = !competition || (screen === 'podium' && !ended) ? 'game' : screen === 'bracket' && !knockout() ? 'game' : screen;
+    const wanted: Screen = !competition || (screen === 'podium' && !ended) ? 'game' : screen === 'bracket' && !knockout() ? 'game' : screen;
+    // A new connection no longer watches any game.
+    const current: Screen = wanted === 'game' && knockout() && !state.duel ? 'bracket' : wanted;
     const isHost = state.host === me;
     result.el.hidden = current !== 'podium';
     bracket.el.hidden = current !== 'bracket';
-    inner.el.hidden = current !== 'game' || (knockout() !== null && state.duel === null);
+    inner.el.hidden = current !== 'game';
     bracketButton.hidden = !knockout() || current === 'bracket';
     podiumButton.hidden = !ended || current === 'podium';
     closeButton.hidden = !isHost || !competition || ended;
@@ -179,6 +183,14 @@ export function competitionView(ctx: ViewContext, gameName: string, inner: GameV
           : `Compitan ${online} por rondas, con sorteo, hasta tener 1.º, 2.º y 3.º.`;
   }
 
+  function waitsForAbsent(): boolean {
+    const { competition, trial, players } = state ?? {};
+    if (competition?.format !== 'race' || competition.closed || !trial?.attempts.length) return false;
+    const online = new Set(players?.filter((p) => p.online).map((p) => p.id));
+    const started = new Set(trial.attempts.map((a) => a.playerId));
+    return trial.attempts.every((a) => a.status !== 'playing') && !competition.entrants.some((id) => online.has(id) && !started.has(id));
+  }
+
   function tick(): void {
     inner.tick?.();
     bracket.tick();
@@ -191,7 +203,8 @@ export function competitionView(ctx: ViewContext, gameName: string, inner: GameV
     // The room decides with its own clock; this only asks it to look.
     const late = waiting.some((at) => ctx.serverNow() >= at);
     const unseen = competition?.live.some((id) => id !== competition.match) ?? false;
-    if ((late || unseen) && Date.now() - flagSentAt >= (late ? FLAG_RETRY_MS : UNSEEN_FLAG_MS)) {
+    const every = late ? FLAG_RETRY_MS : waitsForAbsent() ? RACE_FLAG_MS : unseen ? UNSEEN_FLAG_MS : Infinity;
+    if (Date.now() - flagSentAt >= every) {
       flagSentAt = Date.now();
       ctx.send({ t: 'flag' });
     }

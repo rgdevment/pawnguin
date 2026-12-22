@@ -88,9 +88,9 @@ export function viewedMatch(game: Played, playerId: string, watch: Watch | undef
 }
 
 // Once closed it stays so: whoever arrives later does not reopen it.
-export function raceFinished(game: Played, attempts: readonly { playerId: string; status: AttemptStatus }[], online: ReadonlySet<string>): boolean {
+export function raceFinished(game: Played, attempts: readonly { playerId: string; status: AttemptStatus }[], awaited: (playerId: string) => boolean): boolean {
   if (game.competition?.format !== 'race' || game.competition.closed) return false;
-  const expected = game.competition.entrants.filter((id) => online.has(id));
+  const expected = game.competition.entrants.filter(awaited);
   return racePhase(attempts, expected) === 'over';
 }
 
