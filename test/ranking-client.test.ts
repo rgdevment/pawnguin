@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cachedHandle, currentHandle, rankedConfig } from '../src/client/account';
 import { localMarks, restoreLocalMark, saveLocalMark } from '../src/client/local-marks';
 
 let stored: Map<string, string>;
@@ -48,5 +49,30 @@ describe('local marks', () => {
     expect(saveLocalMark('knight-tour-5', mark(500))).toBe(false);
     expect(() => restoreLocalMark('knight-tour-5', undefined)).not.toThrow();
     expect(localMarks()).toEqual(before);
+  });
+});
+
+describe('account answers through a network failure', () => {
+  const online = (body: unknown) => vi.stubGlobal('fetch', async () => Response.json(body));
+  const offline = () =>
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('offline');
+    });
+
+  it('keeps the known handle and drops it only when the server says so', async () => {
+    online({ handle: 'ann' });
+    expect(await currentHandle()).toBe('ann');
+    offline();
+    expect(await currentHandle()).toBe('ann');
+    online({ handle: null });
+    expect(await currentHandle()).toBeNull();
+    expect(cachedHandle()).toBeNull();
+  });
+
+  it('asks for the ranked config again after a failure', async () => {
+    offline();
+    expect(await rankedConfig()).toBeNull();
+    online({ siteKey: 'k', boards: [] });
+    expect(await rankedConfig()).toEqual({ siteKey: 'k', boards: [] });
   });
 });
