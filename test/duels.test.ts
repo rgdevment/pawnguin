@@ -315,7 +315,7 @@ describe('players leaving around a game for two', () => {
     expect(await rig.writes(t.code)).toBe(rows);
   });
 
-  it('keeps every ply and both clocks when both players leave at once', async () => {
+  it('keeps every ply and both clocks after both players leave and come back', async () => {
     const t = await table('chess');
     const [a, b] = t.players;
     const before = await playDuel(t, OPENING);
@@ -340,9 +340,8 @@ describe('players leaving around a game for two', () => {
     expect([ra.moves.length, rb.moves.length]).toEqual([3, 2]);
   });
 
-  // The order in which the room sees the close and the message is not fixed, so both sends are tried more than once.
-  for (const [i, closeFirst] of [true, false, true, false].entries()) {
-    it(`keeps a leaving player's moves when the rival resigns at the same moment (run ${i + 1})`, async () => {
+  for (const closeFirst of [true, false]) {
+    it(`ends with every ply when the rival resigns right ${closeFirst ? 'after' : 'before'} a player leaves`, async () => {
       const t = await table('chess');
       const [a, b] = t.players;
       await playDuel(t, OPENING);

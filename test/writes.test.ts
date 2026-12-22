@@ -140,3 +140,63 @@ describe('storage writes per game for two', () => {
     expect(used).toBeLessThanOrEqual(duelRowBudget(codes.length));
   }, 60_000);
 });
+
+describe('storage writes of the room itself', () => {
+  it('writes one row per real change of game, seats or name, and none when nothing changes', async () => {
+    const code = await createRoom(tw.origin);
+    const a = await Client.join(tw.origin, code, 'Ann');
+    const b = await Client.join(tw.origin, code, 'Bob');
+    open.push(a, b);
+    const used: Record<string, number> = {};
+    const measure = async (what: string, c: Client, ...messages: unknown[]) => {
+      const before = await rowsWritten(code);
+      for (const message of messages) {
+        c.send(message);
+        await wait(PACE_MS);
+      }
+      await c.sync();
+      used[what] = (await rowsWritten(code)) - before;
+    };
+    const chess = { t: 'pick', game: 'chess' };
+
+    await measure('pick another game', a, chess);
+    await measure('pick the same idle game 3 times', a, chess, chess, chess);
+    await measure('sit', a, { t: 'sit' });
+    await measure('sit again', a, { t: 'sit' });
+    await measure('reset an idle round 3 times', a, { t: 'reset' }, { t: 'reset' }, { t: 'reset' });
+    await measure('stand', a, { t: 'stand' });
+    await measure('same name', a, { t: 'hello', name: 'Ann' });
+    await measure('rename', a, { t: 'hello', name: 'Anna' });
+    await measure('pick three in a row', a, { t: 'pick', game: 'three-in-a-row' });
+    await measure('first seat of three', a, { t: 'sit' });
+    await measure('second seat of three', b, { t: 'sit' });
+    await measure('first move of three', a, { t: 'move', move: { cell: 0 } });
+    console.info(`rows written by the room: ${JSON.stringify(used)}`);
+    expect(used).toEqual({
+      'pick another game': 1,
+      'pick the same idle game 3 times': 0,
+      sit: 1,
+      'sit again': 0,
+      'reset an idle round 3 times': 0,
+      stand: 1,
+      'same name': 0,
+      rename: 1,
+      'pick three in a row': 1,
+      'first seat of three': 1,
+      'second seat of three': 2,
+      'first move of three': 1,
+    });
+  });
+
+  it('still opens a new round once the last one was played', async () => {
+    const { code, players } = await duelTable(tw.origin, 'chess', open);
+    const [a] = players;
+    await playDuel({ code, players }, ['e2e4']);
+    const ended = await duelState(a, { t: 'quit' }, (d) => d.outcome !== null);
+    await reviewsStored(tw.origin, code, 2);
+    const before = await rowsWritten(code);
+    const again = await duelState(a, { t: 'pick', game: 'chess' }, (d) => d.outcome === null);
+    expect(again).toMatchObject({ round: ended.round + 1, plies: 0 });
+    expect((await rowsWritten(code)) - before).toBe(1);
+  });
+});

@@ -148,16 +148,16 @@ describe('seats', () => {
     expect(s).toBeNull(); // no change was broadcast
   });
 
-  it('allows reset only before the first move or after the round ended', async () => {
+  it('ignores a reset before the first move and allows it after the round ended', async () => {
     const code = await createRoom(tw.origin);
     const a = await join(code, 'Ann');
     const b = await join(code, 'Bob');
     a.send({ t: 'sit' });
     b.send({ t: 'sit' });
     await b.nextState((s) => s.seats.every((x) => x !== null));
-    let r2 = b.nextState((s) => s.board!.round === 2);
+    const same = b.nextState();
     a.send({ t: 'reset' }); // no moves yet
-    await r2;
+    expect((await same).board!.round).toBe(1);
     a.send({ t: 'move', move: { cell: 0 } });
     await b.nextState((s) => s.board!.moves === 1);
     const p = b.next(isRejected('game-in-progress'));
@@ -168,7 +168,7 @@ describe('seats', () => {
       who.send({ t: 'move', move: { cell } });
       await a.nextState((s) => s.board!.cells[cell] !== null);
     }
-    r2 = a.nextState((s) => s.board!.round === 3);
+    const r2 = a.nextState((s) => s.board!.round === 2);
     b.send({ t: 'reset' });
     await r2;
   });

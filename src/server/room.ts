@@ -414,6 +414,7 @@ export class Room extends DurableObject<RoomEnv> {
     if (isTrialGame(game.gameId)) return this.pick(ws, playerId, game.gameId);
     if (!this.seats().includes(playerId)) return this.reject(ws, 'not-seated');
     if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
+    if (this.roundUnplayed(game)) return this.broadcast();
     this.put<GameRecord>('game', newGame(game.round + 1, game.gameId));
     this.broadcast();
   }
@@ -423,9 +424,16 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.meta()?.mode === 'solo' && !isTrialGame(gameId)) return this.reject(ws, 'bad-move');
     const game = this.game();
     if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
+    if (gameId === game.gameId && this.roundUnplayed(game)) return this.broadcast();
     this.closeAbandonedAttempts(game.round);
     this.put<GameRecord>('game', nextGame(game, gameId));
     this.broadcast();
+  }
+
+  // A new round would be the same empty board, so it is not worth a row; a trial draws another board each time.
+  private roundUnplayed(game: GameRecord): boolean {
+    if (isTrialGame(game.gameId)) return false;
+    return isDuelGame(game.gameId) ? this.duel(game.round) === undefined : game.moves === 0;
   }
 
   private roundBusy(game: GameRecord): boolean {
