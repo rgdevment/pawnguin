@@ -1,9 +1,11 @@
 import { renderSVG } from 'uqr';
 import { GAME_IDS, type ErrorReason, type GameId, type PublicState, type RejectReason, type ServerMessage } from '../shared/protocol';
+import { isDuelGame } from '../shared/games/duels';
 import { isTrialGame } from '../shared/games/trials';
 import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
+import { duelView, sideNames } from './views/duel';
 import { knightView } from './views/knight';
 import { soloView } from './views/solo';
 import { squareView } from './views/square';
@@ -29,12 +31,14 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'waiting-for-players': 'Esperen a que se sienten los dos jugadores.',
   'seat-held': 'Ese asiento se guarda unos segundos por si su dueño vuelve.',
   'game-in-progress': 'Terminen la partida antes de empezar otra.',
-  'not-host': 'Solo quien está a cargo de la sala elige la prueba y abre rondas.',
+  'not-host': 'Solo quien está a cargo de la sala elige el juego y abre rondas.',
   'no-attempt': 'Toca Empezar para jugar esta ronda.',
   'already-played': 'Ya jugaste esta ronda. Espera la próxima.',
   'fixed-cell': 'Esa casilla viene dada y no se cambia.',
   'move-limit': 'Llegaste al máximo de jugadas de este intento.',
   'too-soon': 'Espera unos segundos antes de otro intento.',
+  'must-capture': 'Hay que capturar, y con la jugada que coma más fichas.',
+  'not-started': 'La partida empieza con la primera jugada.',
 };
 
 const TRIAL_REJECT_TEXT: Partial<Record<RejectReason, string>> = {
@@ -51,10 +55,17 @@ const ERROR_TEXT: Partial<Record<ErrorReason, string>> = {
 const GAMES: Record<GameId, { name: string; sub: string; dark: string; light: string; view: (ctx: ViewContext) => GameView }> = {
   'knight-tour': { name: 'Salto del caballo', sub: 'Todos a la vez, cada uno con su reloj', dark: '#3f5f7f', light: '#e8e1d0', view: knightView },
   'magic-square': { name: 'Cuadrado mágico', sub: 'Prueba individual con tiempo', dark: '#c8352a', light: '#f3d5cf', view: squareView },
+  checkers: { name: 'Damas', sub: 'Partida de a dos con reloj', dark: '#1c1d21', light: '#c8352a', view: duelView('checkers') },
+  chess: { name: 'Ajedrez', sub: 'Partida de a dos con reloj', dark: '#7a95b0', light: '#e8e1d0', view: duelView('chess') },
   'three-in-a-row': { name: 'Tres en línea', sub: 'Tablero de prueba de a dos', dark: '#1c1d21', light: '#e8e1d0', view: threeView },
 };
 
 const TICK_MS = 250;
+
+function seatMarks(game: GameId): readonly string[] | null {
+  if (isDuelGame(game)) return sideNames(game).map((side) => side.toLowerCase());
+  return isTrialGame(game) ? null : ['X', 'O'];
+}
 
 export function renderRoom(root: HTMLElement, code: string, exists: boolean): () => void {
   const name = savedName();
@@ -105,7 +116,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   });
 
   const pickerLine = h('p', { class: 'text-sm text-muted' });
-  const pickerToggle = h('button', { type: 'button', class: 'min-h-11 rounded-xl px-2 text-sm font-semibold text-accent underline' }, 'Cambiar de prueba');
+  const pickerToggle = h('button', { type: 'button', class: 'min-h-11 rounded-xl px-2 text-sm font-semibold text-accent underline' }, 'Cambiar de juego');
   pickerToggle.addEventListener('click', () => {
     pickerOpen = !pickerOpen;
     renderPicker();
@@ -136,7 +147,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   const cardGrid = h('div', { class: 'grid grid-cols-3 gap-2 sm:gap-3' }, cards.map((c) => c.card));
   const picker = h(
     'section',
-    { class: 'flex flex-col gap-3', 'aria-label': 'Prueba' },
+    { class: 'flex flex-col gap-3', 'aria-label': 'Elegir juego' },
     h('div', { class: 'flex flex-wrap items-center justify-between gap-2' }, pickerLine, pickerToggle),
     cardGrid,
   );
@@ -185,7 +196,8 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   }
 
   function roundIdle(s: PublicState): boolean {
-    return s.trial ? s.trial.attempts.length === 0 : (s.board?.moves ?? 0) === 0;
+    if (s.trial) return s.trial.attempts.length === 0;
+    return (s.duel?.plies ?? s.board?.moves ?? 0) === 0;
   }
 
   function renderPicker(): void {
@@ -198,16 +210,16 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
       ? open
         ? solo
           ? 'Elige la prueba.'
-          : 'Elige la prueba: todos la ven en su pantalla al instante.'
-        : `Prueba: ${info.name}`
-      : `Prueba: ${info.name} · elige ${nameOf(state, state.host)}`;
+          : 'Elige el juego: todos lo ven en su pantalla al instante.'
+        : `Juego: ${info.name}`
+      : `Juego: ${info.name} · elige ${nameOf(state, state.host)}`;
     pickerToggle.hidden = !isHost || roundIdle(state);
-    pickerToggle.textContent = pickerOpen ? 'Cerrar' : 'Cambiar de prueba';
+    pickerToggle.textContent = pickerOpen ? 'Cerrar' : 'Cambiar de juego';
     cardGrid.hidden = !open;
     cardGrid.classList.toggle('grid-cols-3', !solo);
     cardGrid.classList.toggle('grid-cols-2', solo);
     for (const { game, card } of cards) {
-      card.hidden = solo && game === 'three-in-a-row';
+      card.hidden = solo && !isTrialGame(game);
       const current = game === state.game;
       card.setAttribute('aria-pressed', String(current));
       card.classList.toggle('border-accent', current);
@@ -217,11 +229,12 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
 
   function renderPlayers(s: PublicState): void {
     const online = s.players.filter((p) => p.online).length;
+    const marks = seatMarks(s.game);
     playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
     playerList.replaceChildren(
       ...s.players.map((p, i) => {
-        const seat = s.game === 'three-in-a-row' ? s.seats.indexOf(p.id) : -1;
-        const tags = [p.id === me ? 'tú' : '', p.id === s.host ? 'a cargo' : '', seat >= 0 ? `juega con ${seat === 0 ? 'X' : 'O'}` : '', p.online ? '' : 'desconectado']
+        const seat = marks ? s.seats.indexOf(p.id) : -1;
+        const tags = [p.id === me ? 'tú' : '', p.id === s.host ? 'a cargo' : '', marks && seat >= 0 ? `juega con ${marks[seat]}` : '', p.online ? '' : 'desconectado']
           .filter(Boolean)
           .join(' · ');
         const avatar = h('span', { class: 'flex size-8 flex-none items-center justify-center rounded-full text-sm font-semibold text-white', 'aria-hidden': 'true' }, Array.from(p.name)[0]?.toUpperCase() ?? '?');
@@ -230,7 +243,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
           'li',
           { class: `flex items-center gap-3 rounded-xl bg-paper p-2 lg:rounded-none lg:border-b lg:border-sand lg:bg-transparent lg:px-0 ${p.online ? '' : 'opacity-55'}` },
           avatar,
-          h('span', { class: 'min-w-0' }, h('span', { class: 'block truncate font-semibold' }, p.name), h('span', { class: 'block text-sm text-muted' }, tags || (s.game === 'three-in-a-row' ? 'mirando' : 'en la sala'))),
+          h('span', { class: 'min-w-0' }, h('span', { class: 'block truncate font-semibold' }, p.name), h('span', { class: 'block text-sm text-muted' }, tags || (marks ? 'mirando' : 'en la sala'))),
         );
       }),
     );
