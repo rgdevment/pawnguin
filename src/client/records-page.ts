@@ -46,7 +46,8 @@ export function renderRecords(root: HTMLElement): () => void {
       const practice = local[board];
       if (practice && isBetter(practice, personal)) {
         const card = localCard(board, practice);
-        return [rank && pub ? { ...card, note: `${card.note} · ${ordinal(rank)} del ranking con ${formatMark(pub)}` } : card];
+        const standing = rank && pub ? `${ordinal(rank)} del ranking con ${formatMark(pub)}` : inReview ? 'tu marca del ranking, en revisión' : null;
+        return [standing ? { ...card, note: `${card.note} · ${standing}` } : card];
       }
       if (!personal) return [];
       const personalInReview = pendingAt !== null && personal.at === pendingAt;

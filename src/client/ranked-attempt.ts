@@ -5,25 +5,6 @@ import type { MyBoardRecords } from './ranking-page';
 import { mountTurnstile, type TurnstileWidget } from './turnstile';
 import { GAME_LABELS, boardSize, formatMark, ordinal, primaryClass } from './ui';
 
-const snapshotKey = (board: BoardKey) => `pawnguin:before:${board}`;
-
-// In sessionStorage so a reload in the middle of an attempt still knows what changed.
-function saveSnapshot(board: BoardKey, before: MyBoardRecords | null): void {
-  try {
-    sessionStorage.setItem(snapshotKey(board), JSON.stringify(before));
-  } catch {
-    // Storage blocked: the result shows the current mark instead of what changed.
-  }
-}
-
-function savedSnapshot(board: BoardKey): MyBoardRecords | null {
-  try {
-    return JSON.parse(sessionStorage.getItem(snapshotKey(board)) ?? 'null') as MyBoardRecords | null;
-  } catch {
-    return null;
-  }
-}
-
 export type TicketError = 'no-account' | 'not-configured' | 'cancelled' | 'failed';
 export type TicketOutcome = { ticket: string } | { error: TicketError };
 
@@ -108,12 +89,8 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
     // Read again: the first token may have expired while the player was reading.
     const turnstile = await Promise.race([widget.token(), cancelled]);
     if (!turnstile) return { error: 'cancelled' };
-    const [res, before] = await Promise.all([
-      api<{ ticket: string }>('/api/ranked/ticket', { method: 'POST', body: { game, turnstile, signals: clientSignals(click) } }),
-      api<MyBoardRecords>(`/api/records/${board}/me`),
-    ]);
+    const res = await api<{ ticket: string }>('/api/ranked/ticket', { method: 'POST', body: { game, turnstile, signals: clientSignals(click) } });
     if (!res.ok) return { error: res.status === 401 ? 'no-account' : 'failed' };
-    saveSnapshot(board, before.ok ? before.body : null);
     return { ticket: res.body.ticket };
   } catch {
     return { error: 'failed' };
@@ -131,29 +108,28 @@ const STATUS_POLLS = 5;
 const STATUS_COLORS: Record<RankedStatus['kind'], string> = { ranked: 'bg-[#8fd3b0]', review: 'bg-[#f2b632]', unchanged: 'bg-sand' };
 const STATUS_POLL_MS = 1200;
 
-/** Compares against the records read before the attempt, never against this device's clock; it never says why a mark did not enter. */
-export async function rankedStatus(board: BoardKey, before: MyBoardRecords | null): Promise<RankedStatus> {
+/** Looks for the attempt itself among the player's marks, by the end of its id; it never says why a mark did not enter. */
+export async function rankedStatus(board: BoardKey, round: number, playerId: string): Promise<RankedStatus> {
+  const isThis = (attemptId: string | null | undefined) => attemptId?.endsWith(`.${round}.${playerId}`) ?? false;
   let last: MyBoardRecords | null = null;
   for (let i = 0; i < STATUS_POLLS; i++) {
     const res = await api<MyBoardRecords>(`/api/records/${board}/me`);
     if (res.ok) {
       last = res.body;
-      if (!before) break;
-      if (last.public && last.rank && last.public.at !== before.public?.at) return { kind: 'ranked', rank: last.rank, mark: last.public };
-      if (last.pendingAt !== null && last.pendingAt !== before.pendingAt) return { kind: 'review' };
+      if (last.public && isThis(last.public.attemptId)) return last.rank ? { kind: 'ranked', rank: last.rank, mark: last.public } : { kind: 'review' };
+      if (isThis(last.pendingAttemptId)) return { kind: 'review' };
     }
     await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS));
   }
   return { kind: 'unchanged', mark: last?.public ?? null };
 }
 
-export function rankedStatusBox(board: BoardKey): HTMLElement {
-  const before = savedSnapshot(board);
+export function rankedStatusBox(board: BoardKey, round: number, playerId: string): HTMLElement {
   const title = h('p', { class: 'font-bold' }, 'Validando…');
   const text = h('p', { class: 'text-sm' }, 'Revisamos tu intento antes de publicarlo.');
   const spinner = h('span', { class: 'size-[22px] shrink-0 animate-spin rounded-full border-[3px] border-muted border-t-white motion-reduce:animate-none' });
   const box = h('div', { class: 'flex items-center gap-3 rounded-2xl bg-[#2a2c32] px-4 py-3.5 text-white', role: 'status' }, spinner, h('div', {}, title, text));
-  void rankedStatus(board, before).then((status) => {
+  void rankedStatus(board, round, playerId).then((status) => {
     spinner.remove();
     box.className = `flex items-center gap-3 rounded-2xl px-4 py-3.5 text-ink ${STATUS_COLORS[status.kind]}`;
     if (status.kind === 'ranked') {
@@ -162,9 +138,6 @@ export function rankedStatusBox(board: BoardKey): HTMLElement {
     } else if (status.kind === 'review') {
       title.textContent = 'En revisión';
       text.textContent = 'Tu marca se publicará cuando termine la revisión.';
-    } else if (!before) {
-      title.textContent = 'Tu marca en el ranking';
-      text.textContent = status.mark ? `Es ${formatMark(status.mark)}.` : 'Aún no tienes una marca pública en este tablero.';
     } else {
       title.textContent = 'Tu marca del ranking no cambió';
       text.textContent = status.mark ? `Sigue siendo ${formatMark(status.mark)}.` : 'Este intento no entró al ranking.';

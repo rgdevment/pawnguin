@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cachedHandle, currentHandle, rankedConfig } from '../src/client/account';
+import { rankedStatus } from '../src/client/ranked-attempt';
 import { localMarks, restoreLocalMark, saveLocalMark } from '../src/client/local-marks';
 
 let stored: Map<string, string>;
@@ -74,5 +75,43 @@ describe('account answers through a network failure', () => {
     expect(await rankedConfig()).toBeNull();
     online({ siteKey: 'k', boards: [] });
     expect(await rankedConfig()).toEqual({ siteKey: 'k', boards: [] });
+  });
+});
+
+describe('the ranking status of a finished attempt', () => {
+  const records = (over: object) => ({ personal: null, public: null, rank: null, inReview: false, pendingAt: null, pendingAttemptId: null, ...over });
+  const pub = (attemptId: string | null) => ({ won: true, score: null, timeMs: 900, at: 1, state: 'ok', attemptId });
+  const answers = (over: object) => vi.stubGlobal('fetch', async () => Response.json(records(over)));
+
+  beforeEach(() => void vi.useFakeTimers());
+  afterEach(() => void vi.useRealTimers());
+
+  async function status(over: object) {
+    answers(over);
+    const result = rankedStatus('knight-tour-5', 3, 'me');
+    await vi.runAllTimersAsync();
+    return result;
+  }
+
+  it('is ranked only when the public mark is this attempt', async () => {
+    expect(await status({ public: pub('R-1.3.me'), rank: 2 })).toMatchObject({ kind: 'ranked', rank: 2 });
+    for (const other of ['R-1.4.me', 'R-1.13.me', 'R-1.3.you', null]) {
+      expect(await status({ public: pub(other), rank: 1 }), String(other)).toMatchObject({ kind: 'unchanged', mark: { timeMs: 900 } });
+    }
+  });
+
+  it('is in review when this attempt is pending or its public mark is hidden', async () => {
+    expect(await status({ public: pub('R-1.2.me'), rank: 1, inReview: true, pendingAt: 5, pendingAttemptId: 'R-1.3.me' })).toEqual({ kind: 'review' });
+    expect(await status({ public: pub('R-1.3.me'), inReview: true })).toEqual({ kind: 'review' });
+    expect(await status({ inReview: true, pendingAt: 5, pendingAttemptId: 'R-1.2.me' })).toEqual({ kind: 'unchanged', mark: null });
+  });
+
+  it('waits for the verdict', async () => {
+    let calls = 0;
+    vi.stubGlobal('fetch', async () => Response.json(records(++calls < 3 ? {} : { public: pub('R-1.3.me'), rank: 1 })));
+    const result = rankedStatus('knight-tour-5', 3, 'me');
+    await vi.runAllTimersAsync();
+    expect(await result).toMatchObject({ kind: 'ranked', rank: 1 });
+    expect(calls).toBe(3);
   });
 });

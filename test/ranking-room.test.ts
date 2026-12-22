@@ -152,6 +152,7 @@ describe('a solo attempt in a real room reaches the ranking', () => {
     const mine = await until(() => api.mine(KNIGHT, p.cookie) as Promise<{ pendingAt?: number | null; public: unknown; personal: unknown; inReview: boolean }>, (m) => m.pendingAt != null);
     expect(await reviewed(code)).toMatchObject({ source });
     expect(mine).toMatchObject({ public: null, inReview: true, personal: { score: attempt.done, timeMs: attempt.timeMs } });
+    expect(mine).toMatchObject({ pendingAttemptId: expect.stringMatching(new RegExp(`\\.\\d+\\.${attempt.playerId}$`)) });
     expect(await listed(KNIGHT, p.handle)).toBeUndefined();
     expect(await queued(KNIGHT, p.handle)).toBe(true);
   });

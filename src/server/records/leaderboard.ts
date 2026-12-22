@@ -32,6 +32,7 @@ export interface MyRecords {
   rank: number | null;
   inReview: boolean;
   pendingAt: number | null;
+  pendingAttemptId: string | null;
 }
 
 export interface ReviewItem {
@@ -144,6 +145,7 @@ export class Leaderboard extends DurableObject {
       rank,
       inReview: best.pending !== null || best.public?.state === 'reported',
       pendingAt: best.pending?.at ?? null,
+      pendingAttemptId: best.pending?.attemptId ?? null,
     };
   }
 

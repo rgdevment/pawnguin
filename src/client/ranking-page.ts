@@ -11,10 +11,11 @@ interface Entry extends Mark {
 
 export interface MyBoardRecords {
   personal: (Mark & { at: number }) | null;
-  public: (Mark & { at: number; state: string }) | null;
+  public: (Mark & { at: number; state: string; attemptId: string | null }) | null;
   rank: number | null;
   inReview: boolean;
   pendingAt: number | null;
+  pendingAttemptId: string | null;
 }
 
 const FLAG_ICON =

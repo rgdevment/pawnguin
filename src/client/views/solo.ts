@@ -119,7 +119,7 @@ export function soloView(ctx: ViewContext): GameView {
   function rankingStatus(trial: PublicTrial, attempt: PublicAttempt): HTMLElement | null {
     const board = sizedBoard(trial.game, trial.size);
     if (!attempt.ranked || attempt.voided || !board) return null;
-    if (statusBox?.round !== trial.round) statusBox = { round: trial.round, el: rankedStatusBox(board) };
+    if (statusBox?.round !== trial.round) statusBox = { round: trial.round, el: rankedStatusBox(board, trial.round, attempt.playerId) };
     return statusBox.el;
   }
 
