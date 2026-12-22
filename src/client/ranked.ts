@@ -1,12 +1,13 @@
+import { sizedBoard } from '../shared/boards';
 import type { TrialGameId } from '../shared/games/trials';
+import { cachedHandle, currentHandle } from './account';
+import { requestRankedTicket, type TicketOutcome } from './ranked-attempt';
 
-// Accounts, Turnstile and the ranking plug in here; until then every solo attempt is practice.
-export interface RankedSupport {
-  accountName(): string | null;
-  ticket(game: TrialGameId, size: number): Promise<string | null>;
-}
-
-export const ranked: RankedSupport = {
-  accountName: () => null,
-  ticket: async () => null,
+export const ranked = {
+  accountName: cachedHandle,
+  loadAccount: currentHandle,
+  async ticket(game: TrialGameId, size: number): Promise<TicketOutcome> {
+    const board = sizedBoard(game, size);
+    return board ? requestRankedTicket(board) : { error: 'failed' };
+  },
 };

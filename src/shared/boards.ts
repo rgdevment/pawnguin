@@ -29,6 +29,11 @@ export function boardKey(gameId: string, seed: string | null | undefined): Board
   return null;
 }
 
+export function sizedBoard(game: RankedGame, size: number): BoardKey | null {
+  const key = `${game}-${size}`;
+  return isBoardKey(key) ? key : null;
+}
+
 export function boardGame(board: BoardKey): RankedGame {
   return board.startsWith('knight-tour') ? 'knight-tour' : 'magic-square';
 }

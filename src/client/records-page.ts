@@ -1,7 +1,7 @@
-import { RANKED_BOARDS, type BoardKey, type Mark } from '../shared/boards';
+import { RANKED_BOARDS, isBetter, type BoardKey, type Mark } from '../shared/boards';
 import { api } from './account';
 import { h, header } from './dom';
-import { localMarks } from './local-marks';
+import { localMarks, type LocalMark } from './local-marks';
 import type { MyBoardRecords } from './ranking-page';
 import { backLink, darkClass, formatMark, ordinal, shortBoardLabel } from './ui';
 
@@ -41,7 +41,10 @@ export function renderRecords(root: HTMLElement): () => void {
     if (disposed) return;
     if (!res.ok) return showLocal();
     owner.textContent = `@${res.body.handle}`;
+    const local = localMarks();
     const cards = res.body.boards.flatMap(({ board, personal, public: pub, rank, inReview, pendingAt }): Card[] => {
+      const practice = local[board];
+      if (practice && isBetter(practice, personal)) return [localCard(board, practice)];
       if (!personal) return [];
       const personalInReview = pendingAt !== null && personal.at === pendingAt;
       const note = personalInReview ? 'en revisión' : rank && pub ? `${ordinal(rank)} del ranking` : inReview ? 'en revisión' : 'solo práctica';
@@ -55,7 +58,7 @@ export function renderRecords(root: HTMLElement): () => void {
     const marks = localMarks();
     const cards = RANKED_BOARDS.flatMap((board): Card[] => {
       const mark = marks[board];
-      return mark ? [{ board, mark, note: 'solo en este dispositivo', fresh: Date.now() - mark.at < FRESH_MS }] : [];
+      return mark ? [localCard(board, mark)] : [];
     });
     showCards(cards, 'Aún no tienes marcas en este dispositivo.');
     extra.replaceChildren(
@@ -66,6 +69,10 @@ export function renderRecords(root: HTMLElement): () => void {
         h('a', { href: '/cuenta', class: 'flex min-h-11 items-center justify-center rounded-xl bg-ink font-semibold text-white' }, 'Crear cuenta'),
       ),
     );
+  }
+
+  function localCard(board: BoardKey, mark: LocalMark): Card {
+    return { board, mark, note: 'solo en este dispositivo', fresh: Date.now() - mark.at < FRESH_MS };
   }
 
   function showCards(cards: Card[], empty: string): void {

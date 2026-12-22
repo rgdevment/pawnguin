@@ -22,12 +22,23 @@ export function saveLocalMark(board: BoardKey, mark: Mark): boolean {
   const marks = localMarks();
   if (!isBetter(mark, marks[board])) return false;
   marks[board] = { ...mark, at: Date.now() };
+  return write(marks);
+}
+
+export function restoreLocalMark(board: BoardKey, previous: LocalMark | undefined): void {
+  const marks = localMarks();
+  if (previous) marks[board] = previous;
+  else delete marks[board];
+  write(marks);
+}
+
+function write(marks: LocalMarks): boolean {
   try {
     localStorage.setItem(MARKS_KEY, JSON.stringify(marks));
+    return true;
   } catch {
     return false;
   }
-  return true;
 }
 
 export function marksToClaim(): (LocalMark & { board: BoardKey })[] {

@@ -7,7 +7,8 @@ import { GAME_LABELS, boardSize, formatMark, ordinal, primaryClass } from './ui'
 
 const snapshots = new Map<BoardKey, MyBoardRecords | null>();
 
-export type TicketOutcome = { ticket: string; before: MyBoardRecords | null } | { error: 'no-account' | 'not-configured' | 'cancelled' | 'failed' };
+export type TicketError = 'no-account' | 'not-configured' | 'cancelled' | 'failed';
+export type TicketOutcome = { ticket: string } | { error: TicketError };
 
 const SHIELD_ICON =
   '<svg width="32" height="32" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="#f2b632" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"></path><path d="M9 12l2 2 4-4"></path></svg>';
@@ -34,7 +35,6 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
   const slot = h('div', { class: 'min-h-16' });
   const start = h('button', { type: 'button', class: primaryClass, disabled: true }, 'Completa la comprobación para empezar');
   const back = h('button', { type: 'button', class: 'flex min-h-11 items-center gap-1.5 self-start font-semibold' }, '‹ En solitario');
-  const error = h('p', { class: 'min-h-5 text-sm text-accent', role: 'alert' });
   const dialog = h(
     'dialog',
     { class: 'm-0 h-full max-h-none w-full max-w-none bg-white p-0 text-ink backdrop:bg-ink/40 sm:m-auto sm:h-auto sm:max-h-[90vh] sm:max-w-[560px] sm:rounded-3xl' },
@@ -66,14 +66,14 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
         h('p', {}, h('strong', {}, 'Cada intento empieza distinto.'), ' En el caballo sales de otra casilla; en el cuadrado mágico te toca otra variante. Memorizar no sirve.'),
       ),
       slot,
-      error,
-      h('div', { class: 'mt-auto flex flex-col gap-2' }, start, h('p', { class: 'text-center text-[13px] text-muted' }, 'El reloj arranca con tu primera jugada.')),
+      h('div', { class: 'mt-auto flex flex-col gap-2' }, start, h('p', { class: 'text-center text-[13px] text-muted' }, 'El reloj corre desde que empiezas.')),
     ),
   );
 
   const cancelled = new Promise<null>((resolve) => {
     back.addEventListener('click', () => resolve(null), { once: true });
     dialog.addEventListener('cancel', () => resolve(null), { once: true });
+    window.addEventListener('popstate', () => resolve(null), { once: true });
   });
   document.body.append(dialog);
   dialog.showModal();
@@ -81,20 +81,22 @@ export async function requestRankedTicket(board: BoardKey): Promise<TicketOutcom
   try {
     widget = await Promise.race([mountTurnstile(slot, config.siteKey, 'ranked'), cancelled]);
     if (!widget) return { error: 'cancelled' };
-    const turnstile = await Promise.race([widget.token(), cancelled]);
-    if (!turnstile) return { error: 'cancelled' };
+    if (!(await Promise.race([widget.token(), cancelled]))) return { error: 'cancelled' };
     start.disabled = false;
     start.textContent = 'Empezar intento';
     const click = await Promise.race([new Promise<Event>((resolve) => start.addEventListener('click', resolve, { once: true })), cancelled]);
     if (!click) return { error: 'cancelled' };
     start.disabled = true;
+    // Read again: the first token may have expired while the player was reading.
+    const turnstile = await Promise.race([widget.token(), cancelled]);
+    if (!turnstile) return { error: 'cancelled' };
     const [res, before] = await Promise.all([
       api<{ ticket: string }>('/api/ranked/ticket', { method: 'POST', body: { game, turnstile, signals: clientSignals(click) } }),
       api<MyBoardRecords>(`/api/records/${board}/me`),
     ]);
     if (!res.ok) return { error: res.status === 401 ? 'no-account' : 'failed' };
     snapshots.set(board, before.ok ? before.body : null);
-    return { ticket: res.body.ticket, before: before.ok ? before.body : null };
+    return { ticket: res.body.ticket };
   } catch {
     return { error: 'failed' };
   } finally {
@@ -118,15 +120,16 @@ export async function rankedStatus(board: BoardKey, before: MyBoardRecords | nul
     if (res.ok) {
       last = res.body;
       if (!before) break;
-      if (last.public && last.rank && last.public.at !== before?.public?.at) return { kind: 'ranked', rank: last.rank, mark: last.public };
-      if (last.pendingAt !== null && last.pendingAt !== before?.pendingAt) return { kind: 'review' };
+      if (last.public && last.rank && last.public.at !== before.public?.at) return { kind: 'ranked', rank: last.rank, mark: last.public };
+      if (last.pendingAt !== null && last.pendingAt !== before.pendingAt) return { kind: 'review' };
     }
     await new Promise((resolve) => setTimeout(resolve, STATUS_POLL_MS));
   }
   return { kind: 'unchanged', mark: last?.public ?? null };
 }
 
-export function rankedStatusBox(board: BoardKey, before: MyBoardRecords | null = snapshots.get(board) ?? null): HTMLElement {
+export function rankedStatusBox(board: BoardKey): HTMLElement {
+  const before = snapshots.get(board) ?? null;
   const title = h('p', { class: 'font-bold' }, 'Validando…');
   const text = h('p', { class: 'text-sm' }, 'Revisamos tu intento antes de publicarlo.');
   const spinner = h('span', { class: 'size-[22px] shrink-0 animate-spin rounded-full border-[3px] border-muted border-t-white motion-reduce:animate-none' });
@@ -140,6 +143,9 @@ export function rankedStatusBox(board: BoardKey, before: MyBoardRecords | null =
     } else if (status.kind === 'review') {
       title.textContent = 'En revisión';
       text.textContent = 'Tu marca se publicará cuando termine la revisión.';
+    } else if (!before) {
+      title.textContent = 'Tu marca en el ranking';
+      text.textContent = status.mark ? `Es ${formatMark(status.mark)}.` : 'Aún no tienes una marca pública en este tablero.';
     } else {
       title.textContent = 'Tu marca del ranking no cambió';
       text.textContent = status.mark ? `Sigue siendo ${formatMark(status.mark)}.` : 'Este intento no entró al ranking.';
