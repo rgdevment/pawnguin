@@ -3,7 +3,8 @@ import { clearedSessionCookie, sessionCookie, sessionHandle } from './accounts/s
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sha256Hex } from './accounts/tokens';
 import type { RankingEnv } from './ranking-env';
 import { RANKED_BOARDS, isBoardKey, isRankedGame, markFrom, type BoardKey } from '../shared/boards';
-import { onAttemptFinished, type FinishedAttempt } from './records/hook';
+import type { FinishedAttempt } from './attempts/finished';
+import { recordAttempt } from './records/hook';
 import type { StoredMark } from './records/leaderboard';
 import { issueTicket } from './records/ticket';
 import { isAutomated, parseSignals } from './security/signals';
@@ -205,7 +206,7 @@ async function isOwner(request: Request, env: RankingEnv): Promise<boolean> {
 
 async function debugAttemptFinished(request: Request, env: RankingEnv): Promise<Response> {
   if (env.DEBUG_RECORDS !== '1') return json({ error: 'not-found' }, 404);
-  const written = await onAttemptFinished(env, (await readBody(request)) as unknown as FinishedAttempt);
+  const written = await recordAttempt(env, (await readBody(request)) as unknown as FinishedAttempt);
   return json({ written }, 200, {}, written, env);
 }
 

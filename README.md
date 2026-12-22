@@ -39,7 +39,7 @@ When that Worker is missing, fails or takes more than 2 s, the room records the 
 
 Every finished attempt of the knight's tour (`knight-tour`) and the magic square (`magic-square`) goes out with its seed, its accepted moves and `timeMs`, the server time of the last move minus `startedAt`. A `reject` marks that attempt as not valid in the room; `ok` and `suspect` change nothing a player sees. `test/fixtures/anticheat-contract.json` holds request and response examples, and the tests check what the room sends against them.
 
-Once the verdict of a knight's tour or magic square attempt is stored, the room calls `onAttemptFinished` (`src/server/attempts/finished.ts`), with the common result and the verdict, in a room or alone. It does nothing yet; records and rankings hook in there. It may run twice for one attempt after a restart, so whatever it does must be idempotent by `attemptId`.
+Once the verdict of a knight's tour or magic square attempt is stored, the room calls `onAttemptFinished` (`src/server/attempts/finished.ts`), with the common result and the verdict, in a room or alone. Records and the ranking hang from there (`src/server/records/hook.ts`). It may run twice for one attempt after a restart, so whatever it does must be idempotent by `attemptId`.
 
 The tests run against a fake anticheat (`test/fixtures/anticheat/`) that only returns canned verdicts. To try the real one locally, clone `pawnguin-anticheat` next to this repository, copy its `.dev.vars.example` to `.dev.vars` and fill it in (without it every verdict is `suspect`), then:
 

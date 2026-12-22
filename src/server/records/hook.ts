@@ -1,24 +1,11 @@
-import type { AnticheatMode, AnticheatResult, AnticheatVerdict } from '../../anticheat/contract';
-import type { ReviewSource } from '../anticheat';
+import type { FinishedAttempt } from '../attempts/finished';
 import type { RankingEnv } from '../ranking-env';
 import { boardKey, markFrom } from '../../shared/boards';
 import { readTicket, startedInWindow } from './ticket';
 import { worstVerdict } from './verdicts';
 
-export interface FinishedAttempt {
-  result: AnticheatResult;
-  verdict: AnticheatVerdict;
-  source: ReviewSource;
-  mode: AnticheatMode;
-  attemptId: string;
-  playerId: string;
-  gameId: string;
-  seed: string | null;
-  startedAt: number;
-  ticket: string | null;
-}
-
-export async function onAttemptFinished(env: RankingEnv, attempt: FinishedAttempt): Promise<number> {
+// Safe to repeat for one attempt: its ticket stays bound to its attemptId and an equal mark writes nothing.
+export async function recordAttempt(env: RankingEnv, attempt: FinishedAttempt): Promise<number> {
   if (!attempt.ticket || !env.ACCOUNT_SECRET) return 0;
   const ticket = await readTicket(env.ACCOUNT_SECRET, attempt.ticket);
   const board = boardKey(attempt.gameId, attempt.seed);
