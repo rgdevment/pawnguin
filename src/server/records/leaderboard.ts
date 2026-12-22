@@ -103,11 +103,13 @@ export class Leaderboard extends DurableObject {
     const mark: StoredMark = { ...input.mark, at: input.at, attemptId: input.attemptId };
 
     if (isBetter(mark, next.personal)) next.personal = mark;
-    if (ranked && input.verdict === 'ok' && isBetter(mark, next.public)) {
+    // A reported player stays hidden until the owner decides, so a better mark waits too.
+    const held = input.verdict === 'suspect' || next.public?.state === 'reported';
+    if (ranked && !held && isBetter(mark, next.public)) {
       next.public = { ...mark, state: 'ok' };
       if (next.pending && !isBetter(next.pending, next.public)) next.pending = null;
     }
-    if (ranked && input.verdict === 'suspect' && isBetter(mark, next.public) && isBetter(mark, next.pending)) next.pending = mark;
+    if (ranked && held && isBetter(mark, next.public) && isBetter(mark, next.pending)) next.pending = mark;
     // The ticket rides along only on a row that changes anyway, so tracking it costs no extra write.
     if (ranked && !sameRecords(before, next)) next.lastTicket = { nonce: input.nonce, attemptId: input.attemptId };
     return this.save(before, next);
@@ -162,8 +164,10 @@ export class Leaderboard extends DurableObject {
       .map(({ handle, public: pub, pending }) => ({ handle, public: pub, pending }));
   }
 
-  review(handle: string, target: 'public' | 'pending', approve: boolean): Written<boolean> {
+  review(handle: string, target: 'public' | 'pending', attemptId: string, approve: boolean): Written<boolean> {
     const before = this.load(handle);
+    // The mark may have changed since the owner opened the list.
+    if (before[target]?.attemptId !== attemptId) return { value: false, written: 0 };
     const next = structuredClone(before);
     if (target === 'public' && next.public) next.public = approve ? { ...next.public, state: 'approved' } : null;
     if (target === 'pending' && next.pending) {

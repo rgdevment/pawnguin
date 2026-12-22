@@ -60,9 +60,15 @@ export interface Api {
   finish(attempt: Partial<Attempt> & { ticket: string | null }): Promise<{ rows: number; res: Response }>;
   ranking(board: string): Promise<{ handle: string; rank: number; won: boolean; score: number | null; timeMs: number }[]>;
   mine(board: string, cookie: string): Promise<{ personal: Record<string, unknown> | null; public: Record<string, unknown> | null; inReview: boolean }>;
-  reviews(): Promise<{ boards: { board: string; items: { handle: string }[] }[] }>;
-  decide(board: string, handle: string, target: 'public' | 'pending', approve: boolean): Promise<{ rows: number; res: Response }>;
+  reviews(): Promise<{ boards: { board: string; items: ReviewItem[] }[] }>;
+  decide(board: string, handle: string, target: 'public' | 'pending', approve: boolean, attemptId?: string): Promise<{ rows: number; res: Response }>;
   report(board: string, cookie: string, handle: string): Promise<{ rows: number; res: Response }>;
+}
+
+interface ReviewItem {
+  handle: string;
+  public: { attemptId: string } | null;
+  pending: { attemptId: string } | null;
 }
 
 export interface Attempt {
@@ -127,8 +133,10 @@ export function apiFor(origin: string): Api {
     async reviews() {
       return (await api.get('/api/admin/reviews', admin)).json() as ReturnType<Api['reviews']>;
     },
-    async decide(board, handle, target, approve) {
-      const res = await api.post('/api/admin/reviews', { board, handle, target, approve }, admin);
+    async decide(board, handle, target, approve, attemptId) {
+      const queued = (await api.reviews()).boards.find((b) => b.board === board)?.items.find((i) => i.handle === handle);
+      const body = { board, handle, target, approve, attemptId: attemptId ?? queued?.[target]?.attemptId };
+      const res = await api.post('/api/admin/reviews', body, admin);
       return { rows: rows(res), res };
     },
     async report(board, cookie, handle) {

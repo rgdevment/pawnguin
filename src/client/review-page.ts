@@ -4,10 +4,14 @@ import { fieldClass, formatMark, primaryClass } from './ui';
 
 const TOKEN_KEY = 'pawnguin:owner-token';
 
+interface ReviewMark extends Mark {
+  attemptId: string | null;
+}
+
 interface Item {
   handle: string;
-  public: (Mark & { state: string }) | null;
-  pending: Mark | null;
+  public: (ReviewMark & { state: string }) | null;
+  pending: ReviewMark | null;
 }
 
 export function renderReview(root: HTMLElement): () => void {
@@ -63,21 +67,21 @@ export function renderReview(root: HTMLElement): () => void {
   }
 
   function card(token: string, board: BoardKey, item: Item): HTMLElement {
-    const decide = (target: 'public' | 'pending', approve: boolean) => async () => {
+    const decide = (target: 'public' | 'pending', mark: ReviewMark, approve: boolean) => async () => {
       await fetch('/api/admin/reviews', {
         method: 'POST',
         headers: { Authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ board, handle: item.handle, target, approve }),
+        body: JSON.stringify({ board, handle: item.handle, target, attemptId: mark.attemptId, approve }),
       });
       void load(token);
     };
-    const actions = (label: string, target: 'public' | 'pending', mark: Mark) =>
+    const actions = (label: string, target: 'public' | 'pending', mark: ReviewMark) =>
       h(
         'div',
         { class: 'flex flex-wrap items-center gap-2' },
         h('span', { class: 'flex-1 text-sm' }, `${label}: ${formatMark(mark)}`),
-        h('button', { type: 'button', class: 'min-h-11 rounded-xl bg-ink px-3 text-sm font-semibold text-white', onclick: decide(target, true) }, 'Aprobar'),
-        h('button', { type: 'button', class: 'min-h-11 rounded-xl border border-field px-3 text-sm font-semibold', onclick: decide(target, false) }, 'Quitar'),
+        h('button', { type: 'button', class: 'min-h-11 rounded-xl bg-ink px-3 text-sm font-semibold text-white', onclick: decide(target, mark, true) }, 'Aprobar'),
+        h('button', { type: 'button', class: 'min-h-11 rounded-xl border border-field px-3 text-sm font-semibold', onclick: decide(target, mark, false) }, 'Quitar'),
       );
     return h(
       'div',

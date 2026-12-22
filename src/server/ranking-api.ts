@@ -49,7 +49,7 @@ export async function handleRankingApi(request: Request, env: RankingEnv): Promi
   if (route.method === 'POST' && !isAdminRoute(pathname) && !sameOrigin(request)) return json({ error: 'bad-origin' }, 403);
   const client = request.headers.get('cf-connecting-ip') ?? 'local';
   const { success } = route.limited
-    ? await env.ACCOUNT_LIMITER.limit({ key: `${pathname}:${client}` })
+    ? await env.ACCOUNT_LIMITER.limit({ key: `${route.pattern.source}:${client}` })
     : await env.LOOKUP_LIMITER.limit({ key: `ranking:${client}` });
   if (!success) return json({ error: 'rate-limited' }, 429);
   return route.handler(request, env, route.pattern.exec(pathname)!.slice(1));
@@ -191,12 +191,13 @@ async function decideReview(request: Request, env: RankingEnv): Promise<Response
   const board = body?.['board'];
   const handle = normalizeHandle(body?.['handle']);
   const target = body?.['target'];
+  const attemptId = body?.['attemptId'];
   const approve = body?.['approve'];
-  if (!isBoardKey(board) || !handle || (target !== 'public' && target !== 'pending') || typeof approve !== 'boolean') {
+  if (!isBoardKey(board) || !handle || (target !== 'public' && target !== 'pending') || typeof attemptId !== 'string' || typeof approve !== 'boolean') {
     return json({ error: 'bad-request' }, 400);
   }
-  const result = await env.LEADERBOARDS.getByName(board).review(handle, target, approve);
-  return json({ changed: result.value }, 200, {}, result.written, env);
+  const result = await env.LEADERBOARDS.getByName(board).review(handle, target, attemptId, approve);
+  return json({ changed: result.value }, result.value ? 200 : 409, {}, result.written, env);
 }
 
 async function isOwner(request: Request, env: RankingEnv): Promise<boolean> {

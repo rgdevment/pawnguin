@@ -89,11 +89,13 @@ describe('SQLite rows written per operation', () => {
 
   it('a review decision stays within budget', async () => {
     const author = await player();
-    await api.finish({ ticket: author.ticket, verdict: 'suspect' });
+    const attemptId = uniqueId('a');
+    await api.finish({ ticket: author.ticket, verdict: 'suspect', attemptId });
     const approve = await api.decide('knight-tour-8', author.handle, 'pending', true);
     expect(approve.rows).toBeLessThanOrEqual(REVIEW_DECISION_BUDGET);
     expect(approve.rows).toBeGreaterThan(0);
-    const remove = await api.decide('knight-tour-8', author.handle, 'public', false);
+    const remove = await api.decide('knight-tour-8', author.handle, 'public', false, attemptId);
+    expect(remove.rows).toBeGreaterThan(0);
     expect(remove.rows).toBeLessThanOrEqual(REVIEW_DECISION_BUDGET);
   });
 });

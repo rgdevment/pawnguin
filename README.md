@@ -62,7 +62,7 @@ Secrets, set with `npx wrangler secret put NAME`:
 | `ACCOUNT_SECRET` | Long random string that signs cookies and tickets |
 | `TURNSTILE_SITE_KEY` | Turnstile widget site key |
 | `TURNSTILE_SECRET` | Turnstile secret key |
-| `ADMIN_TOKEN` | Owner key for `/revisar` |
+| `ADMIN_TOKEN` | Long random owner key for `/revisar` |
 
 Without them, accounts and ranked attempts answer `503 not-configured`. For local runs, `npx wrangler dev --env-file .dev.vars.example` uses Cloudflare's Turnstile test keys.
 

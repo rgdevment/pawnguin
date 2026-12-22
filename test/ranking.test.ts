@@ -345,10 +345,38 @@ describe('reports and owner decisions', () => {
     expect(await inRanking(KNIGHT, author.handle)).toBe(true);
   });
 
+  it('a better mark does not bring a reported player back before the owner decides', async () => {
+    const author = await player();
+    const reporter = await api.newAccount(uniqueId('q'));
+    await api.finish({ ticket: author.ticket, result: { won: true, timeMs: 50_000 } });
+    await api.report(KNIGHT, reporter.cookie, author.handle);
+    await api.finish({ ticket: await api.ticket(author.cookie, 'knight-tour'), result: { won: true, timeMs: 40_000 } });
+    expect(await inRanking(KNIGHT, author.handle)).toBe(false);
+    expect(await inReviews(KNIGHT, author.handle)).toBe(true);
+    expect(await api.mine(KNIGHT, author.cookie)).toMatchObject({ public: { timeMs: 50_000, state: 'reported' }, personal: { timeMs: 40_000 }, inReview: true });
+
+    await api.decide(KNIGHT, author.handle, 'pending', true);
+    expect(await api.mine(KNIGHT, author.cookie)).toMatchObject({ public: { timeMs: 40_000, state: 'approved' }, inReview: false });
+    expect(await inRanking(KNIGHT, author.handle)).toBe(true);
+  });
+
+  it('a decision on a mark that changed meanwhile does nothing', async () => {
+    const author = await player();
+    const seen = uniqueId('a');
+    await api.finish({ ticket: author.ticket, verdict: 'suspect', attemptId: seen, result: { won: true, timeMs: 50_000 } });
+    await api.finish({ ticket: await api.ticket(author.cookie, 'knight-tour'), verdict: 'suspect', result: { won: true, timeMs: 10 } });
+    const { res, rows } = await api.decide(KNIGHT, author.handle, 'pending', true, seen);
+    expect(res.status).toBe(409);
+    expect(rows).toBe(0);
+    expect(await inRanking(KNIGHT, author.handle)).toBe(false);
+    expect(await inReviews(KNIGHT, author.handle)).toBe(true);
+  });
+
   it('owner removal clears the public record but keeps the personal one', async () => {
     const author = await player();
-    await api.finish({ ticket: author.ticket });
-    const { res } = await api.decide(KNIGHT, author.handle, 'public', false);
+    const attemptId = uniqueId('a');
+    await api.finish({ ticket: author.ticket, attemptId });
+    const { res } = await api.decide(KNIGHT, author.handle, 'public', false, attemptId);
     expect(await res.json()).toEqual({ changed: true });
     expect(await inRanking(KNIGHT, author.handle)).toBe(false);
     const mine = await api.mine(KNIGHT, author.cookie);
@@ -364,7 +392,7 @@ describe('reports and owner decisions', () => {
 });
 
 describe('admin and debug routes', () => {
-  const decision = { board: KNIGHT, handle: 'nobody', target: 'public', approve: true };
+  const decision = { attemptId: 'none', board: KNIGHT, handle: 'nobody', target: 'public', approve: true };
 
   it('answer 404 without the right Bearer token', async () => {
     expect((await api.get('/api/admin/reviews')).status).toBe(404);
@@ -380,7 +408,8 @@ describe('admin and debug routes', () => {
     expect((await api.post('/api/admin/reviews', { ...decision, board: 'bogus' }, auth)).status).toBe(400);
     expect((await api.post('/api/admin/reviews', { ...decision, target: 'x' }, auth)).status).toBe(400);
     expect((await api.post('/api/admin/reviews', { ...decision, approve: 'yes' }, auth)).status).toBe(400);
-    expect((await api.post('/api/admin/reviews', decision, auth)).status).toBe(200);
+    expect((await api.post('/api/admin/reviews', { ...decision, attemptId: undefined }, auth)).status).toBe(400);
+    expect((await api.post('/api/admin/reviews', decision, auth)).status).toBe(409);
   });
 
   it('only accept the documented methods', async () => {

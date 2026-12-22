@@ -3,6 +3,7 @@ import { makePersistDir, removeDir, type TestWorker } from './helpers';
 import { apiFor, startRankingWorker, type Api } from './ranking-helpers';
 
 const LIMIT = 4;
+const BOARDS = ['knight-tour-5', 'knight-tour-6', 'knight-tour-8', 'magic-square-3', 'magic-square-4'];
 
 let tw: TestWorker;
 let api: Api;
@@ -30,6 +31,13 @@ describe('guesses are limited per IP', () => {
   it('owner key guesses', async () => {
     const statuses = await burst(() => api.get('/api/admin/reviews', { Authorization: 'Bearer wrong' }));
     expect(statuses[0]).toBe(404);
+    expect(statuses).toContain(429);
+  });
+
+  it('reports, counted together across boards', async () => {
+    let i = 0;
+    const statuses = await burst(() => api.post(`/api/records/${BOARDS[i++ % BOARDS.length]}/report`, { handle: 'someone' }));
+    expect(statuses[0]).toBe(401);
     expect(statuses).toContain(429);
   });
 
