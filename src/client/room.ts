@@ -28,7 +28,7 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'game-over': 'La partida terminó. Empieza otra.',
   'bad-move': 'Esa jugada no vale.',
   'no-free-seat': 'Los dos asientos están ocupados.',
-  'waiting-for-players': 'Esperen a que se sienten los dos jugadores.',
+  'waiting-for-players': 'Esperen a que los dos jugadores estén en la mesa.',
   'seat-held': 'Ese asiento se guarda unos segundos por si su dueño vuelve.',
   'game-in-progress': 'Terminen la partida antes de empezar otra.',
   'not-host': 'Solo quien está a cargo de la sala elige el juego y abre rondas.',

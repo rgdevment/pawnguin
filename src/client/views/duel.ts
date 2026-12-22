@@ -163,12 +163,17 @@ export function duelView(game: DuelGameId): (ctx: ViewContext) => GameView {
       return `${winner === me ? '¡Ganaste!' : `Ganó ${nameOf(state as PublicState, winner)}`} · ${REASONS[outcome.reason]}`;
     }
 
+    function absent(duel: PublicDuel): string | undefined {
+      return state?.players.find((p) => !p.online && duel.players.includes(p.id))?.id;
+    }
+
     function drawStatus(duel: PublicDuel): void {
       const { turn } = duel.board.state;
       const winner = duel.outcome?.kind === 'win' ? duel.outcome.seat : null;
       turnDot.className = `size-3.5 flex-none rounded-full ring-2 ring-inset ${look.discs[winner ?? turn]} ${duel.outcome?.kind === 'draw' ? 'hidden' : ''}`;
       if (duel.outcome) turnLine.textContent = outcomeText(duel.outcome, duel.players);
       else if (duel.players.includes(null)) turnLine.textContent = 'Faltan jugadores en la mesa';
+      else if (duel.plies === 0 && absent(duel)) turnLine.textContent = `Esperando a que vuelva ${nameOf(state as PublicState, absent(duel))}`;
       else turnLine.textContent = duel.plies === 0 ? `${look.turn[turn]} · el reloj parte con la primera jugada` : look.turn[turn];
       progressLine.textContent =
         duel.board.game === 'checkers'
@@ -224,7 +229,7 @@ export function duelView(game: DuelGameId): (ctx: ViewContext) => GameView {
       const mySeat: Seat | null = index === 0 || index === 1 ? index : null;
       const bottom: Seat = mySeat ?? 0;
       limitLine.textContent = `Partida de a dos · ${minutesText(duel.clock.limitMs)} por jugador`;
-      const canMove = duel.outcome === null && !duel.players.includes(null);
+      const canMove = duel.outcome === null && !duel.players.includes(null) && (duel.plies > 0 || !absent(duel));
       // Each board only accepts its own game's state, checked above.
       (board.render as (view: { state: PublicDuel['board']['state']; mySeat: Seat | null; canMove: boolean }) => void)({ state: duel.board.state, mySeat, canMove });
       if (cards[bottom].el.parentElement !== bottomSlot) {

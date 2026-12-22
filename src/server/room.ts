@@ -61,7 +61,7 @@ import {
 } from './duel-record';
 import { GAME_ID, SEATS, applyMove, initialBoard, parseMove, type BoardState, type RulesVerdict } from './games/three-in-a-row';
 import { randomTrialSeed } from './games/seeds';
-import { parseLog, toAnticheatMove, type LogEntry } from './move-log';
+import { mergeLog, parseLog, toAnticheatMove, type LogEntry } from './move-log';
 import { randomId, randomToken, sha256Hex } from './random';
 
 interface Pending {
@@ -176,6 +176,9 @@ export class Room extends DurableObject<RoomEnv> {
   // Waking from hibernation keeps the sockets; a restart loses them, and with them the moves they buffered.
   private readonly coldStart: boolean;
   private readonly departed = new WeakSet<WebSocket>();
+  // Sockets already closed whose `leave` still waits its turn: their buffered moves count until it runs.
+  private readonly closing = new Set<WebSocket>();
+  private readonly written = new WeakSet<WebSocket>();
 
   constructor(ctx: DurableObjectState, env: RoomEnv) {
     super(ctx, env);
@@ -259,10 +262,12 @@ export class Room extends DurableObject<RoomEnv> {
     } catch {
       // Already closed.
     }
+    this.closing.add(ws);
     return this.enqueue(() => this.leave(ws));
   }
 
   override webSocketError(ws: WebSocket): Promise<void> {
+    this.closing.add(ws);
     return this.enqueue(() => this.leave(ws));
   }
 
@@ -325,16 +330,17 @@ export class Room extends DurableObject<RoomEnv> {
 
   private leave(ws: WebSocket): void {
     // An error may be followed by a close for the same socket; its moves must be written once.
-    if (this.departed.has(ws)) return;
+    if (this.departed.has(ws)) return void this.closing.delete(ws);
     this.departed.add(ws);
     const tag = this.tagOf(ws);
     if (tag) {
       const attempt = this.attempt(this.game().round, tag.playerId);
-      if (attempt?.status === 'playing') this.flush(attempt, undefined, ws);
+      if (attempt?.status === 'playing') this.flush(attempt);
       const duel = this.runningDuel();
-      if (duel) this.flushDuel(duel, undefined, ws);
+      if (duel && playersOf(duel).includes(tag.playerId)) this.flushDuel(duel);
       this.markAway(tag.playerId);
     }
+    this.closing.delete(ws);
     this.broadcast();
   }
 
@@ -555,8 +561,8 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   // Writes the buffered moves of every socket of the attempt's player in one row, optionally ending the attempt.
-  private flush(attempt: AttemptRow, end?: { status: Exclude<AttemptStatus, 'playing'>; at: number }, closing?: WebSocket): AttemptRow {
-    const buffered = this.buffered(attempt.round, [attempt.player_id], closing);
+  private flush(attempt: AttemptRow, end?: { status: Exclude<AttemptStatus, 'playing'>; at: number }): AttemptRow {
+    const buffered = this.buffered(attempt.round, [attempt.player_id]);
     const { entries, rejected } = buffered;
     if (entries.length === 0 && rejected === 0 && !end) return attempt;
     const log = JSON.stringify([...parseLog(attempt.log), ...entries]);
@@ -575,11 +581,11 @@ export class Room extends DurableObject<RoomEnv> {
     return { ...attempt, log, rejected: attempt.rejected + rejected, status, ended_at: endedAt };
   }
 
-  private buffered(round: number, playerIds: readonly string[], closing?: WebSocket): Buffered {
-    const sockets = closing ? [...this.openSockets().filter((ws) => ws !== closing), closing] : this.openSockets();
-    const holders = sockets.filter((ws) => {
+  private buffered(round: number, playerIds: readonly string[]): Buffered {
+    const sockets = new Set([...this.openSockets(), ...this.closing]);
+    const holders = [...sockets].filter((ws) => {
       const tag = this.tagOf(ws);
-      return tag !== null && playerIds.includes(tag.playerId) && tag.pending?.round === round;
+      return !this.written.has(ws) && tag !== null && playerIds.includes(tag.playerId) && tag.pending?.round === round;
     });
     const pending = holders.flatMap((ws) => this.tagOf(ws)?.pending ?? []);
     return {
@@ -595,7 +601,8 @@ export class Room extends DurableObject<RoomEnv> {
         const { pending: _written, ...tag } = this.tagOf(ws) as SocketTag;
         ws.serializeAttachment(tag satisfies SocketTag);
       } catch {
-        // A socket that already closed keeps nothing to flush twice.
+        // A closed socket may keep its attachment; it must not be flushed twice.
+        this.written.add(ws);
       }
     }
   }
@@ -615,6 +622,8 @@ export class Room extends DurableObject<RoomEnv> {
     if (seat !== 0 && seat !== 1) return this.reject(ws, 'not-seated');
     if (players.includes(null)) return this.reject(ws, 'waiting-for-players');
     if (duel?.outcome) return this.reject(ws, 'game-over');
+    // The first move locks the seats and starts the rival's clock, so the rival has to be there.
+    if (!duel && !this.allOnline(players)) return this.reject(ws, 'waiting-for-players');
 
     const log = duel ? this.duelLog(duel) : [];
     const verdict = applyDuelMove(duel ? this.positionOf(duel, log) : newDuel(gameId), seat, rawMove);
@@ -700,11 +709,11 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   // One row for both players' buffered moves: writing only one side would leave a log with gaps.
-  private flushDuel(duel: DuelRow, end?: { outcome: DuelOutcome; at: number }, closing?: WebSocket): DuelRow {
-    const buffered = this.buffered(duel.round, playersOf(duel), closing);
+  private flushDuel(duel: DuelRow, end?: { outcome: DuelOutcome; at: number }): DuelRow {
+    const buffered = this.buffered(duel.round, playersOf(duel));
     const { entries, rejected } = buffered;
     if (entries.length === 0 && rejected === 0 && !end) return duel;
-    const log = JSON.stringify([...parseLog(duel.log), ...entries]);
+    const log = JSON.stringify(mergeLog(parseLog(duel.log), entries));
     const outcome = end ? JSON.stringify(end.outcome) : duel.outcome;
     const endedAt = end?.at ?? duel.ended_at;
     this.sql('UPDATE duels SET log = ?, rejected = rejected + ?, outcome = ?, ended_at = ? WHERE round = ?', log, rejected, outcome, endedAt, duel.round);
@@ -733,7 +742,7 @@ export class Room extends DurableObject<RoomEnv> {
   }
 
   private duelLog(duel: DuelRow): LogEntry[] {
-    return [...parseLog(duel.log), ...this.buffered(duel.round, playersOf(duel)).entries];
+    return mergeLog(parseLog(duel.log), this.buffered(duel.round, playersOf(duel)).entries);
   }
 
   private positionOf(duel: DuelRow, log: readonly LogEntry[]): DuelPosition {
@@ -878,6 +887,11 @@ export class Room extends DurableObject<RoomEnv> {
         .map((ws) => this.tagOf(ws)?.playerId)
         .filter((id): id is string => typeof id === 'string'),
     );
+  }
+
+  private allOnline(players: readonly (string | null)[]): boolean {
+    const online = this.onlinePlayers();
+    return players.every((id) => id !== null && online.has(id));
   }
 
   private playerCount(): number {
