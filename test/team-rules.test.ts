@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { podiumModel, teamResultModel } from '../src/client/views/competition-result';
+import { currentTeams, podiumModel, teamResultModel } from '../src/client/views/competition-result';
 import type { Lookup } from '../src/client/views/competitors';
 import { TEAM_LOOKS, inTeamColors } from '../src/client/views/teams';
 import { competitionOpen, mayRace, openCompetition, publicCompetition, type Competition } from '../src/server/competition';
@@ -275,6 +275,15 @@ describe('result models', () => {
     const podium = podiumModel(state(knockout), 'a', 'Ajedrez')!;
     expect(podium.context).toBe('Sala ABCD · Ajedrez · 4 jugadores');
     expect(podium).toMatchObject({ unplaced: [], note: '', canRepeat: true });
+  });
+
+  it('shows the teams being played with and, once it is over, the ones being made up', () => {
+    const next = [team(RED, 'b'), team(BLUE, 'a')];
+    const shown = (competition: PublicCompetition | null) => currentTeams({ ...state(competition, runs), teams: next });
+    const open: PublicCompetition = { format: 'race', entrants: ['a', 'b', 'c', 'd'], closed: false };
+    expect(shown({ ...open, teams: lined })).toEqual(lined);
+    expect(shown(open)).toBeNull();
+    for (const over of [race(lined), race(), null]) expect(shown(over)).toEqual(next);
   });
 
   it('has no team results without teams or without a competition', () => {

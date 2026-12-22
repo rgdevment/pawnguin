@@ -1,8 +1,8 @@
-import { MIN_ENTRANTS, isReady, knockoutOver, START_LIMIT_MS, type KnockoutState } from '../../shared/competition/knockout';
+import { MIN_ENTRANTS, isReady, START_LIMIT_MS, type KnockoutState } from '../../shared/competition/knockout';
 import { MIN_TEAMS, teamOf } from '../../shared/competition/teams';
 import { formatFor, type PublicState } from '../../shared/protocol';
 import { h } from '../dom';
-import { podiumModel, teamResultModel } from './competition-result';
+import { competitionOver, podiumModel, teamResultModel } from './competition-result';
 import { playersLookup } from './competitors';
 import { knockoutView } from './knockout';
 import { podiumView } from './podium';
@@ -101,9 +101,7 @@ export function competitionView(ctx: ViewContext, gameName: string, inner: GameV
   }
 
   function over(): boolean {
-    const competition = state?.competition;
-    if (!competition) return false;
-    return competition.format === 'race' ? competition.closed : knockoutOver(competition.state);
+    return state !== null && competitionOver(state);
   }
 
   function layout(): void {

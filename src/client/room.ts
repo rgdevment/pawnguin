@@ -7,6 +7,7 @@ import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
 import { competitionView } from './views/competition';
+import { currentTeams } from './views/competition-result';
 import { duelView, sideNames } from './views/duel';
 import { knightView } from './views/knight';
 import { soloView } from './views/solo';
@@ -240,7 +241,7 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   function renderPlayers(s: PublicState): void {
     const online = s.players.filter((p) => p.online).length;
     const marks = s.competition ? null : seatMarks(s.game);
-    const teams = s.competition ? s.competition.teams : s.teams;
+    const teams = currentTeams(s);
     playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
     playerList.replaceChildren(
       ...s.players.map((p, i) => {

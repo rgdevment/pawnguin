@@ -1,13 +1,23 @@
-import { knockoutPlacements, matchesWon } from '../../shared/competition/knockout';
+import { knockoutOver, knockoutPlacements, matchesWon } from '../../shared/competition/knockout';
 import { podium, type Placement } from '../../shared/competition/podium';
 import { racePlacements, raceStandings } from '../../shared/competition/race';
-import { teamStandings } from '../../shared/competition/teams';
+import { teamStandings, type Team } from '../../shared/competition/teams';
 import type { PublicState } from '../../shared/protocol';
 import { countText, playersLookup } from './competitors';
 import type { PodiumModel } from './podium';
 import { RACE_NOTES, runScore } from './race';
 import type { TeamResultModel } from './team-result';
 import { nameOf } from './types';
+
+export function competitionOver({ competition }: PublicState): boolean {
+  if (!competition) return false;
+  return competition.format === 'race' ? competition.closed : knockoutOver(competition.state);
+}
+
+// The ones being played with or, between competitions, the ones being made up.
+export function currentTeams(state: PublicState): Team[] | null {
+  return state.competition && !competitionOver(state) ? (state.competition.teams ?? null) : state.teams;
+}
 
 interface Results {
   placements: Placement[];
