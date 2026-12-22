@@ -1,5 +1,5 @@
 import { podium } from '../../shared/competition/podium';
-import { teamOf, type MemberResult, type TeamId, type TeamStanding } from '../../shared/competition/teams';
+import { teamOf, teamPlacements, type MemberResult, type TeamId, type TeamStanding } from '../../shared/competition/teams';
 import { h } from '../dom';
 import { countText, placeText, shownName, type Lookup } from './competitors';
 import { podiumView } from './podium';
@@ -33,6 +33,7 @@ export function pointsText(points: number): string {
 export function winnerText(standings: readonly TeamStanding[], mine: TeamId | null): string {
   const winners = standings.filter((team) => team.place === 1);
   const names = winners.map((team) => TEAM_LOOKS[team.id].name);
+  if (names.length === 0) return 'Ningún equipo sumó puntos';
   if (names.length > 1) return `Empatan en el 1.º: ${new Intl.ListFormat('es').format(names)}`;
   return winners[0]?.id === mine ? `¡Ganó tu equipo, el ${names[0]}!` : `Ganó el equipo ${names[0]}`;
 }
@@ -98,8 +99,8 @@ export function teamResultView(actions: { repeat(): void; back(): void }): TeamR
     if (winner.textContent !== text) winner.textContent = text;
     result.render({
       context: `${model.context} · ${countText(standings.length, 'equipo', 'equipos')}`,
-      podium: podium(standings),
-      unplaced: [],
+      podium: podium(teamPlacements(standings)),
+      unplaced: standings.filter((team) => team.place === null).map((team) => team.id),
       lookup: teamsLookup(mine),
       score: (id) => averageText(averages.get(id) ?? 0),
       note: scoringNote(standings),

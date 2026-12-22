@@ -13,6 +13,7 @@ import {
   pointsFor,
   resizeTeams,
   teamOf,
+  teamPlacements,
   teamStandings,
   type Team,
   type TeamId,
@@ -103,6 +104,17 @@ describe('teamStandings', () => {
       [BLUE, 1, 39],
       [RED, 2, 16],
     ]);
+  });
+
+  it('gives no place to a team where nobody has one', () => {
+    const pair = teams(team(RED, 'p1'), team(BLUE, 'p2'));
+    const result = teamStandings(pair, at(2));
+    expect(table(result)).toEqual([
+      [BLUE, 1, 2],
+      [RED, null, 0],
+    ]);
+    expect(teamPlacements(result)).toEqual([{ id: BLUE, place: 1 }]);
+    expect(teamPlacements(teamStandings(pair, []))).toEqual([]);
   });
 
   it('shares the place when average and best member are equal, skipping the next one', () => {
@@ -204,7 +216,7 @@ describe('standings of a whole competition', () => {
     for (const member of members.filter((m) => m.place !== null)) {
       expect(Number.isInteger(member.points) && member.points >= 1 && member.points <= n, `${member.points} of ${n}`).toBe(true);
     }
-    const { steps, rest } = podium(result);
+    const { steps, rest } = podium(teamPlacements(result));
     expect([...steps.flatMap((step) => step.ids), ...rest.map((p) => p.id)].sort()).toEqual(list.map((t) => t.id).sort());
   }
 
@@ -274,7 +286,7 @@ describe('team texts', () => {
     expect([3, 2.5, 8 / 3, 16 / 3].map(averageText)).toEqual(['3 de promedio', '2,5 de promedio', '2,67 de promedio', '5,33 de promedio']);
   });
 
-  const standing = (id: TeamId, place: number, ...members: string[]): TeamStanding => ({
+  const standing = (id: TeamId, place: number | null, ...members: string[]): TeamStanding => ({
     id,
     place,
     points: 0,
@@ -287,6 +299,7 @@ describe('team texts', () => {
     expect(winnerText(one, RED)).toBe('¡Ganó tu equipo, el Rojo!');
     expect(winnerText(one, BLUE)).toBe('Ganó el equipo Rojo');
     expect(winnerText(one, null)).toBe('Ganó el equipo Rojo');
+    expect(winnerText([standing(RED, null), standing(BLUE, null)], null)).toBe('Ningún equipo sumó puntos');
     const two = [standing(RED, 1), standing(BLUE, 1), standing(ORANGE, 3)];
     expect(winnerText(two, RED)).toBe('Empatan en el 1.º: Rojo y Azul');
     expect(winnerText([...two.slice(0, 2), standing(ORANGE, 1)], null)).toBe('Empatan en el 1.º: Rojo, Azul y Naranja');

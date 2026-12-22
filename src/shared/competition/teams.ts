@@ -18,9 +18,10 @@ export interface MemberResult {
   points: number;
 }
 
-// Goes straight into the podium, as any other placement.
-export interface TeamStanding extends Placement {
+export interface TeamStanding {
   id: TeamId;
+  // No place for a team where nobody has one.
+  place: number | null;
   points: number;
   average: number;
   members: MemberResult[];
@@ -82,7 +83,12 @@ export function teamStandings(teams: readonly Team[], placements: readonly Place
     const points = scored.reduce((sum, member) => sum + member.points, 0);
     return { id, points, average: points / members.length, members: scored };
   });
-  return rank(results, compareTeams).map(({ item, place }) => ({ ...item, place }));
+  const scoring = rank(results.filter((team) => team.points > 0), compareTeams).map(({ item, place }) => ({ ...item, place }));
+  return [...scoring, ...results.filter((team) => team.points === 0).map((team) => ({ ...team, place: null }))];
+}
+
+export function teamPlacements(standings: readonly TeamStanding[]): Placement[] {
+  return standings.flatMap(({ id, place }) => (place === null ? [] : [{ id, place }]));
 }
 
 function compareTeams(a: Omit<TeamStanding, 'place'>, b: Omit<TeamStanding, 'place'>): number {
