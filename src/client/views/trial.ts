@@ -5,7 +5,10 @@ import { h } from '../dom';
 import { playersLookup } from './competitors';
 import { groupMarksView } from './group-marks';
 import { raceView } from './race';
+import { inTeamColors } from './teams';
 import { colorOf, darkClass, nameOf, primaryClass, secondaryClass, type GameView, type ViewContext } from './types';
+
+type RaceCompetition = Extract<PublicState['competition'], { format: 'race' }>;
 
 export interface TrialBoardView {
   el: HTMLElement;
@@ -102,7 +105,8 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
 
     const isHost = next.host === me;
     const racing = next.competition?.format === 'race' ? next.competition : null;
-    startPanel.hidden = mine !== undefined || (racing?.closed ?? false);
+    const leftOut = racing?.teams !== undefined && !racing.entrants.includes(me);
+    startPanel.hidden = mine !== undefined || leftOut || (racing?.closed ?? false);
     listHeading.hidden = solo || racing !== null;
     list.hidden = solo || racing !== null;
     race.el.hidden = racing === null;
@@ -121,7 +125,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
     tick();
   }
 
-  function renderRace(next: PublicState, trial: PublicTrial, { entrants, closed }: { entrants: string[]; closed: boolean }): void {
+  function renderRace(next: PublicState, trial: PublicTrial, { entrants, closed, teams }: RaceCompetition): void {
     live = [];
     const startedAt = new Map(trial.attempts.map((a) => [a.playerId, a.startedAt]));
     const online = new Set(next.players.filter((p) => p.online).map((p) => p.id));
@@ -130,7 +134,7 @@ export function trialView(ctx: ViewContext, spec: TrialSpec): GameView {
       phase: closed ? 'over' : trial.attempts.length === 0 ? 'waiting' : 'running',
       standings: raceStandings(trial.game, trial.attempts).map((s) => ({ ...s, startedAt: startedAt.get(s.run.playerId) ?? next.now })),
       waiting: closed ? [] : entrants.filter((id) => online.has(id) && !startedAt.has(id)),
-      lookup: playersLookup(next, me),
+      lookup: inTeamColors(playersLookup(next, me), teams),
     });
   }
 

@@ -42,17 +42,20 @@ import {
 } from '../shared/games/duels';
 import { MIN_ENTRANTS, missStart, readyMatchOf, readyMatches, recordGame, renewStarts, rivalBack, withdraw, type KnockoutState } from '../shared/competition/knockout';
 import { trialReach } from '../shared/competition/race';
+import type { Team } from '../shared/competition/teams';
 import type { Seat } from '../shared/games/two-player';
 import type { AnticheatResult } from '../anticheat/contract';
 import { checkAttempt, type AnticheatEnv, type Review } from './anticheat';
 import { onAttemptFinished } from './attempts/finished';
 import {
   duelRounds,
+  competitionOpen,
   entrantsOf,
   knockoutOf,
   knockoutRunning,
   matchAt,
   matchTable,
+  mayRace,
   openCompetition,
   publicCompetition,
   raceFinished,
@@ -61,6 +64,7 @@ import {
   type Table,
   type Watch,
 } from './competition';
+import { changeTeams, drawLineUp, keepPlaced, knownTeams, type TeamsMessage } from './teams';
 import {
   DUELS_TABLE,
   anticheatRequests,
@@ -355,6 +359,7 @@ export class Room extends DurableObject<RoomEnv> {
       else if (msg.t === 'close') this.closeCompetition(ws, tag.playerId);
       else if (msg.t === 'withdraw') this.withdraw(ws, meta, tag.playerId);
       else if (msg.t === 'watch') this.watch(ws, tag, msg.match);
+      else if (msg.t === 'teams' || msg.t === 'team' || msg.t === 'deal') this.teamUp(ws, tag.playerId, msg);
       else if (msg.t !== 'flag') this.seatAction(ws, tag.playerId, msg.t);
     }
     await this.touch();
@@ -504,6 +509,7 @@ export class Room extends DurableObject<RoomEnv> {
     const gameId = solo ? (msg.game ?? game.gameId) : game.gameId;
     if (!isTrialGame(gameId)) return this.reject(ws, 'bad-move');
     if (game.competition?.format === 'race' && game.competition.closed) return this.reject(ws, 'competition-over');
+    if (!mayRace(game, playerId)) return this.reject(ws, 'not-in-competition');
     const existing = this.attempt(game.round, playerId);
     if (existing && !solo) return this.reject(ws, 'already-played');
     if (existing?.status === 'playing') return this.reject(ws, 'game-in-progress');
@@ -797,11 +803,11 @@ export class Room extends DurableObject<RoomEnv> {
 
   private updateKnockout(change: (state: KnockoutState) => KnockoutState): boolean {
     const game = this.game();
-    const state = knockoutOf(game);
-    if (!state) return false;
+    if (game.competition?.format !== 'knockout') return false;
+    const { state } = game.competition;
     const next = change(state);
     if (next === state) return false;
-    this.put<GameRecord>('game', { ...game, competition: { format: 'knockout', state: next } });
+    this.put<GameRecord>('game', { ...game, competition: { ...game.competition, state: next } });
     return true;
   }
 
@@ -812,8 +818,23 @@ export class Room extends DurableObject<RoomEnv> {
     if (this.roundBusy(game)) return this.reject(ws, 'game-in-progress');
     const online = [...this.onlinePlayers()];
     if (online.length < MIN_ENTRANTS) return this.reject(ws, 'too-few-players');
+    const teams = this.teams();
+    const lined = teams && drawLineUp(teams, online);
+    if (teams && !lined) return this.reject(ws, 'too-few-teams');
+    const kept = teams && lined && keepPlaced(teams, lined);
+    if (kept !== teams) this.put('teams', kept);
     this.closeAbandonedAttempts(game.round);
-    this.put<GameRecord>('game', openCompetition(nextGame(game, gameId), online, Date.now()));
+    this.put<GameRecord>('game', openCompetition(nextGame(game, gameId), online, Date.now(), lined));
+    this.broadcast();
+  }
+
+  private teamUp(ws: WebSocket, playerId: string, msg: TeamsMessage): void {
+    if (this.meta()?.mode === 'solo') return this.reject(ws, 'bad-move');
+    if (competitionOpen(this.game())) return this.reject(ws, 'game-in-progress');
+    const teams = this.teams();
+    const next = changeTeams(teams, msg, { playerId, isHost: this.hostId() === playerId, online: [...this.onlinePlayers()] });
+    if (typeof next === 'string') return this.reject(ws, next);
+    if (next !== teams) this.put('teams', next);
     this.broadcast();
   }
 
@@ -1179,6 +1200,7 @@ export class Room extends DurableObject<RoomEnv> {
       trial: isTrialGame(game.gameId) ? this.publicTrial(game, game.gameId, boards) : null,
       duel: isDuelGame(game.gameId) && !knockoutOf(game) ? this.publicDuel({ round: game.round, players: seatPair(this.seats()) }, game.gameId) : null,
       competition: game.competition ? publicCompetition(game, this.runningDuels().map((duel) => duel.round)) : null,
+      teams: knownTeams(this.teams(), new Set(rows.map((p) => p.id))),
     };
     return { state, game, boards, duels: new Map() };
   }
@@ -1309,6 +1331,10 @@ export class Room extends DurableObject<RoomEnv> {
 
   private seats(): (string | null)[] {
     return this.ctx.storage.kv.get<(string | null)[]>('seats') ?? Array<string | null>(SEATS).fill(null);
+  }
+
+  private teams(): Team[] | null {
+    return this.ctx.storage.kv.get<Team[] | null>('teams') ?? null;
   }
 
   private game(): GameRecord {

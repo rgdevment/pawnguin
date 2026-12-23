@@ -2,14 +2,17 @@ import { renderSVG } from 'uqr';
 import { GAME_IDS, type ErrorReason, type GameId, type PublicState, type RejectReason, type ServerMessage } from '../shared/protocol';
 import { isDuelGame } from '../shared/games/duels';
 import { isTrialGame } from '../shared/games/trials';
+import { teamOf } from '../shared/competition/teams';
 import { RoomConnection, type ConnectionStatus } from './connection';
 import { h, header } from './dom';
 import { savedName } from './storage';
 import { competitionView } from './views/competition';
+import { currentTeams } from './views/competition-result';
 import { duelView, sideNames } from './views/duel';
 import { knightView } from './views/knight';
 import { soloView } from './views/solo';
 import { squareView } from './views/square';
+import { TEAM_LOOKS } from './views/teams';
 import { threeView } from './views/three';
 import { AVATAR_COLORS, nameOf, type GameView, type ViewContext } from './views/types';
 
@@ -42,8 +45,10 @@ const REJECT_TEXT: Record<RejectReason, string> = {
   'not-started': 'La partida empieza con la primera jugada.',
   'too-few-players': 'Para competir hacen falta al menos 2 personas conectadas.',
   'no-match': 'Esa partida ya no está disponible.',
-  'not-in-competition': 'No estás jugando esta eliminatoria.',
+  'not-in-competition': 'No estás jugando esta competencia.',
   'competition-over': 'La competencia ya terminó.',
+  'no-team': 'Ese equipo ya no está en juego.',
+  'too-few-teams': 'Hacen falta al menos 2 equipos con alguien conectado.',
 };
 
 const TRIAL_REJECT_TEXT: Partial<Record<RejectReason, string>> = {
@@ -236,11 +241,13 @@ export function renderRoom(root: HTMLElement, code: string, exists: boolean): ()
   function renderPlayers(s: PublicState): void {
     const online = s.players.filter((p) => p.online).length;
     const marks = s.competition ? null : seatMarks(s.game);
+    const teams = currentTeams(s);
     playersTitle.textContent = online === 1 ? '1 conectado' : `${online} conectados`;
     playerList.replaceChildren(
       ...s.players.map((p, i) => {
         const seat = marks ? s.seats.indexOf(p.id) : -1;
-        const tags = [p.id === me ? 'tú' : '', p.id === s.host ? 'a cargo' : '', marks && seat >= 0 ? `juega con ${marks[seat]}` : '', p.online ? '' : 'desconectado']
+        const team = teams ? teamOf(teams, p.id) : null;
+        const tags = [p.id === me ? 'tú' : '', team ? `equipo ${TEAM_LOOKS[team].name}` : '', p.id === s.host ? 'a cargo' : '', marks && seat >= 0 ? `juega con ${marks[seat]}` : '', p.online ? '' : 'desconectado']
           .filter(Boolean)
           .join(' · ');
         const avatar = h('span', { class: 'flex size-8 flex-none items-center justify-center rounded-full text-sm font-semibold text-white', 'aria-hidden': 'true' }, Array.from(p.name)[0]?.toUpperCase() ?? '?');

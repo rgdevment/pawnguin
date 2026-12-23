@@ -1,5 +1,6 @@
 import type { Mark as BestMark } from './boards';
 import type { KnockoutState } from './competition/knockout';
+import { MAX_TEAMS, MIN_TEAMS, TEAM_IDS, type Team, type TeamId } from './competition/teams';
 import { DUEL_GAME_IDS, isDuelGame, type DuelGameId, type DuelOutcome, type PublicDuelBoard } from './games/duels';
 import { KNIGHT_TOUR_ID } from './games/knight-tour';
 import { MAGIC_SQUARE_ID } from './games/magic-square';
@@ -57,7 +58,11 @@ export type ClientMessage =
   | { t: 'compete'; game: GameId }
   | { t: 'close' }
   | { t: 'withdraw' }
-  | { t: 'watch'; match: number };
+  | { t: 'watch'; match: number }
+  // How many teams the room plays in; 0 for none.
+  | { t: 'teams'; count: number }
+  | { t: 'team'; team: TeamId | null }
+  | { t: 'deal' };
 
 export type Mark = 0 | 1;
 export type Outcome = { kind: 'win'; seat: Mark; line: readonly number[] } | { kind: 'draw' };
@@ -128,10 +133,11 @@ export interface PublicDuel {
   results: readonly PlayerResult[] | null;
 }
 
+// `teams` are the ones it opened with, when it is played in teams.
 export type PublicCompetition =
-  | { format: 'race'; entrants: string[]; closed: boolean }
+  | { format: 'race'; entrants: string[]; closed: boolean; teams?: Team[] }
   // `live` are the matches being played and `match` the one whose game goes in `duel` for this player.
-  | { format: 'knockout'; state: KnockoutState; live: number[]; match: number | null };
+  | { format: 'knockout'; state: KnockoutState; live: number[]; match: number | null; teams?: Team[] };
 
 export interface PublicState {
   code: string;
@@ -145,6 +151,8 @@ export interface PublicState {
   trial: PublicTrial | null;
   duel: PublicDuel | null;
   competition: PublicCompetition | null;
+  // The teams being made up for the next competition.
+  teams: Team[] | null;
 }
 
 export type RejectReason =
@@ -168,7 +176,9 @@ export type RejectReason =
   | 'too-few-players'
   | 'no-match'
   | 'not-in-competition'
-  | 'competition-over';
+  | 'competition-over'
+  | 'no-team'
+  | 'too-few-teams';
 
 export type ErrorReason = 'bad-message' | 'too-large' | 'hello-first' | 'bad-name' | 'room-full' | 'rate-limited';
 
@@ -204,6 +214,7 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'flag':
     case 'close':
     case 'withdraw':
+    case 'deal':
       return { t: msg['t'] };
     case 'start': {
       const { ticket, game, size } = msg;
@@ -229,6 +240,15 @@ export function parseClientMessage(raw: string | ArrayBuffer): ClientMessage | n
     case 'watch': {
       const match = msg['match'];
       return typeof match === 'number' && Number.isInteger(match) && match >= 0 ? { t: 'watch', match } : null;
+    }
+    case 'teams': {
+      const count = msg['count'];
+      const valid = typeof count === 'number' && Number.isInteger(count) && (count === 0 || (count >= MIN_TEAMS && count <= MAX_TEAMS));
+      return valid ? { t: 'teams', count } : null;
+    }
+    case 'team': {
+      const team = msg['team'];
+      return team === null || TEAM_IDS.includes(team as TeamId) ? { t: 'team', team: team as TeamId | null } : null;
     }
     case 'pick': {
       const game = msg['game'];
