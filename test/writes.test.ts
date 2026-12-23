@@ -107,6 +107,49 @@ describe('storage writes per attempt', () => {
     console.info(`rows written for a magic square (10 rejected, 10 accepted moves): ${used}`);
     expect(used).toBeLessThanOrEqual(ATTEMPT_ROW_BUDGET);
   }, 60_000);
+
+  it('adds no rows for a new or an improved best mark of the room', async () => {
+    const code = await createRoom(tw.origin);
+    const c = await Client.join(tw.origin, code, 'Ann');
+    open.push(c);
+    const measure = async (delay: number, round: number) => {
+      const next = c.nextState((s) => s.game === 'magic-square' && s.trial!.attempts.length === 0);
+      c.send({ t: 'pick', game: 'magic-square' });
+      await next;
+      const before = await rowsWritten(code);
+      const started = c.nextState((s) => s.trial?.mine?.game === 'magic-square');
+      c.send({ t: 'start' });
+      const mine = (await started).trial!.mine!;
+      if (mine.game !== 'magic-square') throw new Error('unreachable');
+      const solution = squareSolution(mine.cells, mine.fixed);
+      const won = c.next((m) => m.t === 'state' && m.state.trial?.attempts[0]?.status === 'won', 30_000);
+      await wait(delay);
+      for (const [cell, value] of solution.entries()) {
+        if (mine.fixed.includes(cell)) continue;
+        c.send({ t: 'move', move: { cell, value } });
+        await wait(PACE_MS);
+      }
+      const message = await won;
+      if (message.t !== 'state') throw new Error('unreachable');
+      await reviewsStored(tw.origin, code, round);
+      return {
+        used: (await rowsWritten(code)) - before,
+        time: message.state.trial!.attempts[0]!.timeMs!,
+        best: message.state.trial!.records[0]!.marks[0]!.timeMs,
+      };
+    };
+
+    const fresh = await measure(1500, 1);
+    const worse = await measure(3000, 2);
+    const better = await measure(0, 3);
+    expect(fresh.best).toBe(fresh.time);
+    expect(worse.best).toBe(fresh.time);
+    expect(better.best).toBe(better.time);
+    expect(better.time).toBeLessThan(fresh.time);
+    console.info(`rows written for an attempt with a new best mark: ${fresh.used}, with none: ${worse.used}, with an improved one: ${better.used}`);
+    expect([fresh.used, better.used]).toEqual([worse.used, worse.used]);
+    expect(worse.used).toBeLessThanOrEqual(ATTEMPT_ROW_BUDGET);
+  }, 60_000);
 });
 
 // Plays the game with illegal moves from both players and a draw offer along the way.

@@ -15,6 +15,7 @@ import {
   type RejectReason,
   type RoomMode,
   type ServerMessage,
+  type SizeMarks,
 } from '../shared/protocol';
 import {
   applyTrialMove,
@@ -77,6 +78,7 @@ import {
   type DuelEnv,
   type DuelRow,
 } from './duel-record';
+import { groupMarks, marksFor } from './group-marks';
 import { GAME_ID, SEATS, applyMove, initialBoard, parseMove, type BoardState, type RulesVerdict } from './games/three-in-a-row';
 import { randomTrialSeed } from './games/seeds';
 import { mergeLog, parseLog, toAnticheatMove, type LogEntry } from './move-log';
@@ -195,6 +197,7 @@ export class Room extends DurableObject<RoomEnv> {
   private rowsWritten = 0;
   private recovered = false;
   private readonly boards = new Map<string, TrialBoard>();
+  private records: { game: TrialGameId; marks: SizeMarks[] } | null = null;
   // The last position of each game for two, by its round.
   private readonly positions = new Map<number, { plies: number; value: DuelPosition }>();
   // Waking from hibernation keeps the sockets; a restart loses them, and with them the moves they buffered.
@@ -626,6 +629,7 @@ export class Room extends DurableObject<RoomEnv> {
       attempt.player_id,
     );
     this.clearBuffered(buffered);
+    if (end) this.records = null;
     return { ...attempt, log, rejected: attempt.rejected + rejected, status, ended_at: endedAt };
   }
 
@@ -1083,6 +1087,7 @@ export class Room extends DurableObject<RoomEnv> {
       review.source,
       Date.now(),
     );
+    if (review.response.verdict === 'reject') this.records = null;
   }
 
   private onlinePlayers(): Set<string> {
@@ -1142,6 +1147,7 @@ export class Room extends DurableObject<RoomEnv> {
     ]);
     const absent = this.sql<{ id: string }>('SELECT id FROM players').filter((p) => !keep.has(p.id));
     for (const { id } of absent) this.sql('DELETE FROM players WHERE id = ?', id);
+    this.records = null;
   }
 
   private snapshot(): Snapshot {
@@ -1179,7 +1185,10 @@ export class Room extends DurableObject<RoomEnv> {
 
   // What one player gets: their own board in a trial and, in a knockout, the game they play or watch.
   private stateFor({ state, game, boards, duels }: Snapshot, { playerId, watch }: SocketTag): PublicState {
-    if (state.trial) return { ...state, trial: { ...state.trial, mine: boards.get(playerId) ?? null } };
+    if (state.trial) {
+      const { size, records } = state.trial;
+      return { ...state, trial: { ...state.trial, mine: boards.get(playerId) ?? null, records: marksFor(records, size, playerId) } };
+    }
     if (state.competition?.format !== 'knockout' || !isDuelGame(game.gameId)) return state;
     const match = viewedMatch(game, playerId, watch);
     const table = match === null ? null : matchTable(game, match);
@@ -1219,7 +1228,22 @@ export class Room extends DurableObject<RoomEnv> {
       };
     });
     const size = (game.seed ? newTrialBoard(gameId, game.seed)?.size : undefined) ?? 0;
-    return { game: gameId, round: game.round, size, attempts, mine: null };
+    return { game: gameId, round: game.round, size, attempts, mine: null, records: this.meta()?.mode === 'solo' ? [] : this.recordsOf(gameId) };
+  }
+
+  // Read from the attempts once and kept until one ends or is rejected.
+  private recordsOf(game: TrialGameId): SizeMarks[] {
+    if (this.records?.game === game) return this.records.marks;
+    const attempts = this.sql<AttemptRow>(
+      `SELECT * FROM attempts WHERE game = ? AND status != 'playing' AND player_id IN (SELECT id FROM players)`,
+      game,
+    );
+    const rejected = new Set(
+      this.sql<{ round: number; player_id: string }>("SELECT round, player_id FROM reviews WHERE verdict = 'reject'").map((r) => `${r.round}:${r.player_id}`),
+    );
+    const marks = groupMarks(game, attempts.filter((a) => !rejected.has(`${a.round}:${a.player_id}`)));
+    this.records = { game, marks };
+    return marks;
   }
 
   // Replaying every log on every broadcast grows with the room; a board only changes when its log grows.
