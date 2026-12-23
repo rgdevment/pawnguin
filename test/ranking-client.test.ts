@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cachedHandle, confirmRecovery, currentHandle, rankedConfig, startRecovery } from '../src/client/account';
+import { cachedHandle, checkSession, confirmCodeChange, currentHandle, login, rankedConfig, startCodeChange } from '../src/client/account';
 import { rankedStatus } from '../src/client/ranked-attempt';
 import { localMarks, restoreLocalMark, saveLocalMark } from '../src/client/local-marks';
 
@@ -70,6 +70,20 @@ describe('account answers through a network failure', () => {
     expect(cachedHandle()).toBeNull();
   });
 
+  it('checkSession tells a failed check from a closed session', async () => {
+    online({ handle: 'ann' });
+    expect(await checkSession()).toMatchObject({ ok: true, body: { handle: 'ann' } });
+    offline();
+    expect(await checkSession()).toMatchObject({ ok: false, status: 0, body: { error: 'network' } });
+    expect(cachedHandle()).toBe('ann');
+    vi.stubGlobal('fetch', async () => Response.json({ error: 'unavailable' }, { status: 503 }));
+    expect(await checkSession()).toMatchObject({ ok: false, status: 503 });
+    expect(await currentHandle()).toBe('ann');
+    online({ handle: null });
+    expect(await checkSession()).toMatchObject({ ok: true, body: { handle: null } });
+    expect(cachedHandle()).toBeNull();
+  });
+
   it('asks for the ranked config again after a failure', async () => {
     offline();
     expect(await rankedConfig()).toBeNull();
@@ -78,32 +92,57 @@ describe('account answers through a network failure', () => {
   });
 });
 
-describe('the known handle through a recovery', () => {
-  const answers = (body: unknown, status = 200) => vi.stubGlobal('fetch', async () => Response.json(body, { status }));
-
-  beforeEach(async () => {
-    answers({ handle: 'ann' });
-    await currentHandle();
-  });
-
-  it('startRecovery leaves it as it was', async () => {
-    answers({ handle: 'bob', recoveryCode: 'code', proof: 'proof' });
-    expect((await startRecovery('bob', 'old')).ok).toBe(true);
-    expect(cachedHandle()).toBe('ann');
-  });
-
-  it('confirmRecovery sets it only when the server answers ok', async () => {
-    answers({ error: 'code-changed' }, 409);
-    expect((await confirmRecovery('proof')).ok).toBe(false);
-    expect(cachedHandle()).toBe('ann');
+describe('the known handle through signing in and changing the code', () => {
+  let sent: [string, unknown][];
+  const answers = (body: unknown, status = 200) =>
+    vi.stubGlobal('fetch', async (path: string, init: RequestInit) => {
+      sent.push([path, init.body === undefined ? undefined : JSON.parse(init.body as string)]);
+      return Response.json(body, { status });
+    });
+  const offline = () =>
     vi.stubGlobal('fetch', async () => {
       throw new TypeError('offline');
     });
-    expect((await confirmRecovery('proof')).ok).toBe(false);
+
+  beforeEach(async () => {
+    sent = [];
+    answers({ handle: 'ann' });
+    await currentHandle();
+    sent = [];
+  });
+
+  it('login sets it only when the server answers ok', async () => {
+    answers({ error: 'bad-credentials' }, 401);
+    expect((await login('bob', 'bad')).ok).toBe(false);
+    offline();
+    expect((await login('bob', 'code')).body.error).toBe('network');
     expect(cachedHandle()).toBe('ann');
     answers({ handle: 'bob' });
-    expect((await confirmRecovery('proof')).ok).toBe(true);
+    expect((await login('bob', 'code')).ok).toBe(true);
     expect(cachedHandle()).toBe('bob');
+    expect(sent.at(-1)).toEqual(['/api/accounts/login', { handle: 'bob', code: 'code' }]);
+  });
+
+  it('startCodeChange sends only the code and leaves it as it was', async () => {
+    answers({ recoveryCode: 'next', proof: 'proof' });
+    expect((await startCodeChange('old')).body).toEqual({ recoveryCode: 'next', proof: 'proof' });
+    expect(cachedHandle()).toBe('ann');
+    expect(sent).toEqual([['/api/accounts/code', { code: 'old' }]]);
+    offline();
+    expect((await startCodeChange('old')).body.error).toBe('network');
+    expect(cachedHandle()).toBe('ann');
+  });
+
+  it('confirmCodeChange sets it only when the server answers ok', async () => {
+    answers({ error: 'code-changed' }, 409);
+    expect((await confirmCodeChange('proof')).ok).toBe(false);
+    offline();
+    expect((await confirmCodeChange('proof')).body.error).toBe('network');
+    expect(cachedHandle()).toBe('ann');
+    answers({ handle: 'bob' });
+    expect((await confirmCodeChange('proof')).ok).toBe(true);
+    expect(cachedHandle()).toBe('bob');
+    expect(sent.at(-1)).toEqual(['/api/accounts/code/confirm', { proof: 'proof' }]);
   });
 });
 

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sign, verify } from '../src/server/accounts/tokens';
 import { SESSION_COOKIE, clearedSessionCookie, readCookie, sessionCookie, sessionHandle, sessionKey } from '../src/server/accounts/session';
-import { RECOVERY_TTL_MS, issueRecovery, readRecovery } from '../src/server/accounts/recovery';
+import { CODE_CHANGE_TTL_MS, issueCodeChange, readCodeChange } from '../src/server/accounts/code-change';
 import { worstVerdict } from '../src/server/records/verdicts';
 import { TICKET_START_WINDOW_MS, issueTicket, readTicket, startedInWindow } from '../src/server/records/ticket';
 import { isAutomated, parseSignals } from '../src/server/security/signals';
@@ -224,6 +224,7 @@ describe('session cookie', () => {
     for (const [method, path] of [
       ['GET', '/api/accounts/me'],
       ['GET', '/api/accounts/me/records'],
+      ['POST', '/api/accounts/code'],
       ['GET', '/api/records/knight-tour-8/me'],
       ['POST', '/api/ranked/ticket'],
       ['POST', '/api/records/knight-tour-8/report'],
@@ -245,42 +246,48 @@ describe('session cookie', () => {
   });
 });
 
-describe('recovery proof', () => {
+describe('code change proof', () => {
   const issued = 1_000_000;
-  const proof = () => issueRecovery(SECRET, 'alice', CODE_HASH, NEXT_HASH, issued);
+  const proof = () => issueCodeChange(SECRET, 'alice', CODE_HASH, NEXT_HASH, issued);
 
   it('round-trips the handle and both hashes', async () => {
-    expect(await readRecovery(SECRET, await proof(), issued)).toEqual({ handle: 'alice', currentHash: CODE_HASH, nextHash: NEXT_HASH, expired: false });
+    expect(await readCodeChange(SECRET, await proof(), issued)).toEqual({ handle: 'alice', currentHash: CODE_HASH, nextHash: NEXT_HASH, expired: false });
   });
 
   it('expires just after ten minutes', async () => {
     const token = await proof();
-    expect(RECOVERY_TTL_MS).toBe(600_000);
-    expect((await readRecovery(SECRET, token, issued + RECOVERY_TTL_MS))?.expired).toBe(false);
-    expect((await readRecovery(SECRET, token, issued + RECOVERY_TTL_MS + 1))?.expired).toBe(true);
+    expect(CODE_CHANGE_TTL_MS).toBe(600_000);
+    expect((await readCodeChange(SECRET, token, issued + CODE_CHANGE_TTL_MS))?.expired).toBe(false);
+    expect((await readCodeChange(SECRET, token, issued + CODE_CHANGE_TTL_MS + 1))?.expired).toBe(true);
   });
 
   it('rejects tampered, foreign-secret, non-string and bad-handle proofs', async () => {
     const token = await proof();
-    expect(await readRecovery(SECRET, token.replace(NEXT_HASH, CODE_HASH), issued)).toBeNull();
-    expect(await readRecovery('nope', token, issued)).toBeNull();
-    expect(await readRecovery(SECRET, undefined, issued)).toBeNull();
-    expect(await readRecovery(SECRET, await issueRecovery(SECRET, 'A!', CODE_HASH, NEXT_HASH, issued), issued)).toBeNull();
+    expect(await readCodeChange(SECRET, token.replace(NEXT_HASH, CODE_HASH), issued)).toBeNull();
+    expect(await readCodeChange('nope', token, issued)).toBeNull();
+    expect(await readCodeChange(SECRET, undefined, issued)).toBeNull();
+    expect(await readCodeChange(SECRET, await issueCodeChange(SECRET, 'A!', CODE_HASH, NEXT_HASH, issued), issued)).toBeNull();
   });
 
   it('a ticket or a cookie never reads as a proof, nor a proof as either', async () => {
     const cookie = (await sessionCookie(new Request('http://localhost/'), SECRET, 'alice', CODE_HASH)).split(';')[0]!;
-    expect(await readRecovery(SECRET, cookie.slice(`${SESSION_COOKIE}=`.length))).toBeNull();
-    expect(await readRecovery(SECRET, await issueTicket(SECRET, 'alice', 'knight-tour', false))).toBeNull();
-    const token = await issueRecovery(SECRET, 'alice', CODE_HASH, NEXT_HASH);
+    expect(await readCodeChange(SECRET, cookie.slice(`${SESSION_COOKIE}=`.length))).toBeNull();
+    expect(await readCodeChange(SECRET, await issueTicket(SECRET, 'alice', 'knight-tour', false))).toBeNull();
+    const token = await issueCodeChange(SECRET, 'alice', CODE_HASH, NEXT_HASH);
     expect(await readTicket(SECRET, token)).toBeNull();
     expect(await sessionHandle(withSession(token), SECRET, open)).toBeNull();
   });
 
+  it('is signed for code-change-v1, not the purpose of the old recovery proof', async () => {
+    const fields = ['alice', CODE_HASH, NEXT_HASH, String(issued)];
+    expect(await readCodeChange(SECRET, await sign(SECRET, 'code-change-v1', fields), issued)).toMatchObject({ handle: 'alice' });
+    expect(await readCodeChange(SECRET, await sign(SECRET, 'recover-v1', fields), issued)).toBeNull();
+  });
+
   it('is told apart by its purpose, not only by its number of fields', async () => {
     const otherPurpose = await sign(SECRET, 'account-v2', ['alice', CODE_HASH, NEXT_HASH, String(issued)]);
-    expect(await readRecovery(SECRET, otherPurpose, issued)).toBeNull();
-    const asSession = await sign(SECRET, 'recover-v1', ['alice', String(Date.now()), await sessionKey(CODE_HASH)]);
+    expect(await readCodeChange(SECRET, otherPurpose, issued)).toBeNull();
+    const asSession = await sign(SECRET, 'code-change-v1', ['alice', String(Date.now()), await sessionKey(CODE_HASH)]);
     expect(await sessionHandle(withSession(asSession), SECRET, open)).toBeNull();
   });
 });

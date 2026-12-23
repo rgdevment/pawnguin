@@ -9,8 +9,9 @@ const DUPLICATE_HOOK_BUDGET = 0;
 const REJECT_BUDGET = 0;
 const NEW_REPORT_ROWS = 1;
 const REPEATED_REPORT_ROWS = 0;
-const RECOVERY_OFFER_ROWS = 0;
-const RECOVERY_CONFIRM_ROWS = 1;
+const SIGN_IN_ROWS = 0;
+const CODE_OFFER_ROWS = 0;
+const CODE_CONFIRM_ROWS = 1;
 const REPEATED_CONFIRM_ROWS = 0;
 const REVIEW_DECISION_BUDGET = 1;
 
@@ -91,12 +92,19 @@ describe('SQLite rows written per operation', () => {
     }
   });
 
-  it('recovering writes one row, only on the first confirmation', async () => {
+  it('signing in writes nothing', async () => {
+    const account = await api.newAccount(uniqueId('s'));
+    for (let i = 0; i < 2; i++) expect((await api.login(account.handle, account.code)).rows).toBe(SIGN_IN_ROWS);
+  });
+
+  it('changing the code writes one row, only on the first confirmation', async () => {
     const account = await api.newAccount(uniqueId('c'));
-    const offer = await api.recover(account.handle, account.code);
-    expect(offer.rows).toBe(RECOVERY_OFFER_ROWS);
-    expect((await api.confirm(offer.proof)).rows).toBe(RECOVERY_CONFIRM_ROWS);
-    expect((await api.confirm(offer.proof)).rows).toBe(REPEATED_CONFIRM_ROWS);
+    const offer = await api.startCodeChange(account.cookie, account.code);
+    expect(offer.rows).toBe(CODE_OFFER_ROWS);
+    const first = await api.confirmCodeChange(account.cookie, offer.proof);
+    expect(first.rows).toBe(CODE_CONFIRM_ROWS);
+    expect((await api.confirmCodeChange(first.cookie, offer.proof)).rows).toBe(REPEATED_CONFIRM_ROWS);
+    expect((await api.confirmCodeChange(account.cookie, offer.proof)).rows).toBe(REPEATED_CONFIRM_ROWS);
   });
 
   it('a review decision stays within budget', async () => {

@@ -65,8 +65,9 @@ export interface Api {
   decide(board: string, handle: string, target: 'public' | 'pending', approve: boolean, attemptId?: string): Promise<{ rows: number; res: Response }>;
   report(board: string, cookie: string, handle: string): Promise<{ rows: number; res: Response }>;
   reportByMany(board: string, handle: string, count: number): Promise<{ handle: string; cookie: string; rows: number; hidden: boolean }[]>;
-  recover(handle: string, code: string): Promise<{ rows: number; res: Response; recoveryCode: string; proof: string }>;
-  confirm(proof: string): Promise<{ rows: number; res: Response; cookie: string }>;
+  login(handle: string, code: string): Promise<{ rows: number; res: Response; cookie: string }>;
+  startCodeChange(cookie: string, code: string): Promise<{ rows: number; res: Response; recoveryCode: string; proof: string }>;
+  confirmCodeChange(cookie: string, proof: string): Promise<{ rows: number; res: Response; cookie: string }>;
 }
 
 interface ReviewItem {
@@ -158,13 +159,17 @@ export function apiFor(origin: string): Api {
       }
       return reports;
     },
-    async recover(handle, code) {
-      const res = await api.post('/api/accounts/recover', { handle, code });
+    async login(handle, code) {
+      const res = await api.post('/api/accounts/login', { handle, code });
+      return { rows: rows(res), res, cookie: cookieOf(res) };
+    },
+    async startCodeChange(cookie, code) {
+      const res = await api.post('/api/accounts/code', { code }, cookie ? { Cookie: cookie } : {});
       const body = (await res.clone().json()) as { recoveryCode?: string; proof?: string };
       return { rows: rows(res), res, recoveryCode: body.recoveryCode ?? '', proof: body.proof ?? '' };
     },
-    async confirm(proof) {
-      const res = await api.post('/api/accounts/recover/confirm', { proof });
+    async confirmCodeChange(cookie, proof) {
+      const res = await api.post('/api/accounts/code/confirm', { proof }, cookie ? { Cookie: cookie } : {});
       return { rows: rows(res), res, cookie: cookieOf(res) };
     },
   };
