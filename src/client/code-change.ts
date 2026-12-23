@@ -1,5 +1,5 @@
 import { checkSession, confirmCodeChange, startCodeChange } from './account';
-import { ACCOUNT_ERRORS, codeField, noticeBox, recoveryCodeCard } from './account-ui';
+import { ACCOUNT_ERRORS, SESSION_CLOSED, codeField, noticeBox, recoveryCodeCard } from './account-ui';
 import { h } from './dom';
 import { primaryClass, secondaryClass } from './ui';
 
@@ -9,7 +9,7 @@ export interface CodeChangeExits {
   onSignedOut(notice: string): void;
 }
 
-const SESSION_CLOSED = 'La sesión de este dispositivo ya no está abierta. Si el código de tu cuenta cambió, entra con el nuevo.';
+const NOT_SIGNED_IN = 'La sesión de este dispositivo ya no está abierta. Si el código de tu cuenta cambió, entra con el nuevo.';
 const LOST_ANSWER = 'No supimos si el cambio llegó. Inténtalo de nuevo y conserva los dos códigos, este y el anterior, hasta que se confirme.';
 const STILL_UNSURE = 'Tu sesión sigue abierta, pero no supimos si el código cambió. Conserva los dos: solo uno vale.';
 
@@ -25,7 +25,7 @@ export function renderCodeChange(main: HTMLElement, handle: string, exits: CodeC
     if (exits.isDisposed() || !submit.isConnected) return;
     submit.disabled = false;
     if (res.ok) return showNextCode(main, handle, exits, res.body.recoveryCode, res.body.proof);
-    if (res.body.error === 'no-account') return exits.onSignedOut(SESSION_CLOSED);
+    if (res.body.error === 'no-account') return exits.onSignedOut(NOT_SIGNED_IN);
     error.textContent = ACCOUNT_ERRORS[res.body.error ?? ''] ?? 'No pudimos darte un código nuevo. Inténtalo de nuevo.';
   };
   main.replaceChildren(
@@ -79,7 +79,7 @@ function showNextCode(main: HTMLElement, handle: string, exits: CodeChangeExits,
     const session = await checkSession();
     if (exits.isDisposed()) return;
     if (session.ok && session.body.handle) return exits.onSignedIn(session.body.handle, refusal ?? (unsure ? STILL_UNSURE : undefined));
-    if (session.ok) return exits.onSignedOut(refusal ?? SESSION_CLOSED);
+    if (session.ok) return exits.onSignedOut(refusal ?? (session.body.closed ? SESSION_CLOSED : NOT_SIGNED_IN));
     back.disabled = false;
     confirm.disabled = !couldConfirm;
     error.textContent = `${refusal ?? 'Conserva los dos códigos, este y el anterior.'} No pudimos comprobar tu sesión: revisa tu conexión y vuelve a intentarlo.`;

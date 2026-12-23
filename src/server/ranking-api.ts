@@ -1,6 +1,6 @@
 import { emailSignIn } from './accounts/email';
 import { issueCodeChange, readCodeChange } from './accounts/code-change';
-import { clearedSessionCookie, sessionCookie, sessionHandle, sessionKey } from './accounts/session';
+import { clearedSessionCookie, readSession, sessionCookie, sessionHandle, sessionKey } from './accounts/session';
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sha256Hex } from './accounts/tokens';
 import type { RankingEnv } from './ranking-env';
 import { RANKED_BOARDS, isBoardKey, isRankedGame, markFrom, type BoardKey } from '../shared/boards';
@@ -71,14 +71,16 @@ function accounts(env: RankingEnv) {
 }
 
 // A failed check is an error, never an open session nor a signed-out answer.
+async function isSessionOpen(env: RankingEnv, handle: string, key: string): Promise<boolean> {
+  try {
+    return await accounts(env).isSessionOpen(handle, key);
+  } catch (cause) {
+    throw new SessionUnavailable('session check failed', { cause });
+  }
+}
+
 function signedInHandle(request: Request, env: RankingEnv): Promise<string | null> {
-  return sessionHandle(request, env.ACCOUNT_SECRET, async (handle, key) => {
-    try {
-      return await accounts(env).isSessionOpen(handle, key);
-    } catch (cause) {
-      throw new SessionUnavailable('session check failed', { cause });
-    }
-  });
+  return sessionHandle(request, env.ACCOUNT_SECRET, (handle, key) => isSessionOpen(env, handle, key));
 }
 
 function isAdminRoute(pathname: string): boolean {
@@ -89,8 +91,12 @@ function sameOrigin(request: Request): boolean {
   return request.headers.get('Origin') === new URL(request.url).origin;
 }
 
+// Keeps the cookie of a closed session: confirming a change of code again after a lost answer needs it.
 async function me(request: Request, env: RankingEnv): Promise<Response> {
-  return json({ handle: await signedInHandle(request, env) });
+  const session = await readSession(request, env.ACCOUNT_SECRET);
+  if (!session) return json({ handle: null });
+  const open = await isSessionOpen(env, session.handle, session.key);
+  return json(open ? { handle: session.handle } : { handle: null, closed: true });
 }
 
 async function createAccount(request: Request, env: RankingEnv): Promise<Response> {

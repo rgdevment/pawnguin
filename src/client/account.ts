@@ -41,7 +41,7 @@ let knownHandle: string | null = null;
 
 /** What the server says now; a failed call is not taken for a closed session. */
 export async function checkSession() {
-  const res = await api<{ handle: string | null }>('/api/accounts/me');
+  const res = await api<{ handle: string | null; closed?: true }>('/api/accounts/me');
   if (res.ok) knownHandle = res.body.handle;
   return res;
 }

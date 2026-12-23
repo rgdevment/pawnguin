@@ -207,18 +207,30 @@ describe('session cookie', () => {
     await expect(sessionHandle(await session(), SECRET, failing)).rejects.toThrow('storage down');
   });
 
-  it('answers 503 on every account route when the check fails', async () => {
+  // Its accounts object has only the session check, so any other call to it throws.
+  async function apiWith(isSessionOpen: () => Promise<boolean>) {
     const limiter = { limit: async () => ({ success: true }) };
-    const failing = {
-      getByName: () => ({
-        isSessionOpen: async () => {
-          throw new Error('storage down');
-        },
-      }),
-    };
-    const env = { ACCOUNT_SECRET: SECRET, TURNSTILE_SECRET: 'x', ACCOUNT_LIMITER: limiter, LOOKUP_LIMITER: limiter, ACCOUNTS: failing };
+    const accounts = { getByName: () => ({ isSessionOpen }) };
+    const env = { ACCOUNT_SECRET: SECRET, TURNSTILE_SECRET: 'x', ACCOUNT_LIMITER: limiter, LOOKUP_LIMITER: limiter, ACCOUNTS: accounts };
     // Imported by URL because this module needs the Workers types, which the tests' tsconfig leaves out.
     const { handleRankingApi } = await import(new URL('../src/server/ranking-api.ts', import.meta.url).href);
+    return (request: Request): Promise<Response> => handleRankingApi(request, env);
+  }
+
+  it('answers closed on /me with that one check, leaving the cookie', async () => {
+    const isOpen = vi.fn(async () => false);
+    const handle = await apiWith(isOpen);
+    const res = await handle(new Request('http://localhost/api/accounts/me', { headers: (await session()).headers }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ handle: null, closed: true });
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(isOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('answers 503 on every account route when the check fails', async () => {
+    const handle = await apiWith(async () => {
+      throw new Error('storage down');
+    });
     const Cookie = (await session()).headers.get('Cookie')!;
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     for (const [method, path] of [
@@ -229,7 +241,7 @@ describe('session cookie', () => {
       ['POST', '/api/ranked/ticket'],
       ['POST', '/api/records/knight-tour-8/report'],
     ] as const) {
-      const res = await handleRankingApi(new Request(`http://localhost${path}`, { method, headers: { Cookie, Origin: 'http://localhost' } }), env);
+      const res = await handle(new Request(`http://localhost${path}`, { method, headers: { Cookie, Origin: 'http://localhost' } }));
       expect(res.status, path).toBe(503);
       expect(await res.json(), path).toEqual({ error: 'unavailable' });
     }
