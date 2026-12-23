@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { RECOVERY_TTL_MS, issueRecovery } from '../src/server/accounts/recovery';
+import { sha256Hex } from '../src/server/accounts/tokens';
 import { makePersistDir, removeDir, type TestWorker } from './helpers';
-import { ADMIN, HUMAN_SIGNALS, apiFor, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
+import { ACCOUNT_SECRET, ADMIN, HUMAN_SIGNALS, apiFor, cookieOf, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
 
 let tw: TestWorker;
 let api: Api;
@@ -19,6 +21,9 @@ afterAll(async () => {
 
 const KNIGHT = 'knight-tour-8';
 const MAGIC = 'magic-square-3';
+// No other block publishes here, so a mark never falls out of the top 10 for unrelated reasons.
+const QUIET = 'magic-square-4';
+const CHOSEN_CODE = 'AAAA-BBBB-CCCC-DDDD-EEEE';
 
 async function player(game = 'knight-tour') {
   const acct = await api.newAccount(uniqueId('p'));
@@ -29,6 +34,25 @@ async function player(game = 'knight-tour') {
 const inRanking = async (board: string, handle: string) => (await api.ranking(board)).some((e) => e.handle === handle);
 const inReviews = async (board: string, handle: string) =>
   (await api.reviews()).boards.some((b) => b.board === board && b.items.some((i) => i.handle === handle));
+
+async function publish(author: { cookie: string }, timeMs: number, verdict: 'ok' | 'suspect' = 'ok') {
+  const attemptId = uniqueId('a');
+  const ticket = await api.ticket(author.cookie, 'magic-square');
+  await api.finish({ ticket, attemptId, verdict, gameId: 'magic-square', seed: '4', result: { won: true, timeMs } });
+  return attemptId;
+}
+
+async function published(timeMs: number) {
+  const author = await api.newAccount(uniqueId('p'));
+  return { ...author, attemptId: await publish(author, timeMs) };
+}
+
+async function report(reporter: { cookie: string }, handle: string) {
+  const { res, rows } = await api.report(QUIET, reporter.cookie, handle);
+  return { rows, hidden: ((await res.json()) as { hidden: boolean }).hidden };
+}
+
+const signedInAs = async (cookie: string) => ((await (await api.get('/api/accounts/me', { Cookie: cookie })).json()) as { handle: string | null }).handle;
 
 describe('accounts', () => {
   it('create returns the recovery code once and sets an HttpOnly SameSite=Lax cookie', async () => {
@@ -84,16 +108,19 @@ describe('accounts', () => {
     expect((await fetch(`${tw.origin}/api/accounts`, { method: 'POST', body, headers: { Origin: 'https://evil.example' } })).status).toBe(403);
   });
 
-  it('recover with the code sets a cookie; a wrong code is 401', async () => {
+  it('recover and confirm with the code sets a cookie; a wrong code is 401', async () => {
     const { handle, code } = await api.newAccount(uniqueId('r'));
-    const ok = await api.post('/api/accounts/recover', { handle, code: code.toLowerCase().replaceAll('-', ' ') });
-    expect(ok.status).toBe(200);
-    const cookie = (ok.headers.get('set-cookie') ?? '').split(';')[0]!;
-    expect(await (await api.get('/api/accounts/me', { Cookie: cookie })).json()).toEqual({ handle });
+    const first = await api.recover(handle, code.toLowerCase().replaceAll('-', ' '));
+    expect(first.res.status).toBe(200);
+    expect(first.res.headers.get('set-cookie')).toBeNull();
+    const ok = await api.confirm(first.proof);
+    expect(ok.res.status).toBe(200);
+    expect(await ok.res.json()).toEqual({ handle });
+    expect(await signedInAs(ok.cookie)).toEqual(handle);
     const wrong = await api.post('/api/accounts/recover', { handle, code: 'AAAA-AAAA-AAAA-AAAA-AAAA' });
     expect(wrong.status).toBe(401);
     expect(wrong.headers.get('set-cookie')).toBeNull();
-    expect((await api.post('/api/accounts/recover', { handle: uniqueId('x'), code })).status).toBe(401);
+    expect((await api.post('/api/accounts/recover', { handle: uniqueId('x'), code: first.recoveryCode })).status).toBe(401);
     expect((await api.post('/api/accounts/recover', { handle, code: 'short' })).status).toBe(401);
   });
 
@@ -135,6 +162,135 @@ describe('accounts', () => {
     const { cookie } = await api.newAccount(uniqueId('n'));
     expect((await api.get('/api/records/chess-9/me', { Cookie: cookie })).status).toBe(404);
     expect((await api.get('/api/records/chess-9')).status).toBe(404);
+  });
+});
+
+describe('recovery in two steps', () => {
+  const works = async (handle: string, code: string) => (await api.recover(handle, code)).res.status;
+
+  it('the first step changes nothing: the old code and cookie keep working, the new code does not', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const first = await api.recover(account.handle, account.code);
+    expect(first.res.status).toBe(200);
+    expect(first.res.headers.get('set-cookie')).toBeNull();
+    expect(first.rows).toBe(0);
+    expect(await first.res.json()).toEqual({ handle: account.handle, recoveryCode: first.recoveryCode, proof: first.proof });
+    expect(first.recoveryCode).toMatch(/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/);
+    expect(first.recoveryCode).not.toBe(account.code);
+    expect(await signedInAs(account.cookie)).toBe(account.handle);
+    expect(await works(account.handle, account.code)).toBe(200);
+    expect(await works(account.handle, first.recoveryCode)).toBe(401);
+  });
+
+  it('a lost first answer can be asked again with the old code', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    await api.recover(account.handle, account.code);
+    const again = await api.recover(account.handle, account.code);
+    expect(again.res.status).toBe(200);
+    expect((await api.confirm(again.proof)).res.status).toBe(200);
+    expect(await works(account.handle, again.recoveryCode)).toBe(200);
+  });
+
+  it('confirming swaps the codes, and a lost answer can be confirmed again', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const first = await api.recover(account.handle, account.code);
+    expect((await api.confirm(first.proof)).res.status).toBe(200);
+    const again = await api.confirm(first.proof);
+    expect(again.res.status).toBe(200);
+    expect(again.rows).toBe(0);
+    expect(await signedInAs(again.cookie)).toBe(account.handle);
+    expect(await works(account.handle, account.code)).toBe(401);
+    expect(await works(account.handle, first.recoveryCode)).toBe(200);
+  });
+
+  it('two recoveries confirmed at once with the same code: one wins', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const recoveries = [await api.recover(account.handle, account.code), await api.recover(account.handle, account.code)];
+    const answers = await Promise.all(recoveries.map((r) => api.confirm(r.proof)));
+    expect(answers.map((a) => a.res.status).sort()).toEqual([200, 409]);
+    const winner = answers.findIndex((a) => a.res.status === 200);
+    const loser = 1 - winner;
+    expect(await answers[loser]!.res.json()).toEqual({ error: 'code-changed' });
+    expect(answers[loser]!.res.headers.get('set-cookie')).toBeNull();
+    expect(await works(account.handle, recoveries[loser]!.recoveryCode)).toBe(401);
+    expect(await works(account.handle, recoveries[winner]!.recoveryCode)).toBe(200);
+  });
+
+  it('an old proof does not undo a later change of code', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const toB = await api.recover(account.handle, account.code);
+    await api.confirm(toB.proof);
+    const toC = await api.recover(account.handle, toB.recoveryCode);
+    expect((await api.confirm(toC.proof)).res.status).toBe(200);
+    const replay = await api.confirm(toB.proof);
+    expect(replay.res.status).toBe(409);
+    expect(replay.res.headers.get('set-cookie')).toBeNull();
+    expect(await works(account.handle, toB.recoveryCode)).toBe(401);
+    expect(await works(account.handle, toC.recoveryCode)).toBe(200);
+  });
+
+  it('a recovery code sent by the client is ignored in both steps', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const res = await api.post('/api/accounts/recover', { handle: account.handle, code: account.code, recoveryCode: CHOSEN_CODE });
+    const first = (await res.json()) as { recoveryCode: string; proof: string };
+    expect(first.recoveryCode).not.toBe(CHOSEN_CODE);
+    expect((await api.post('/api/accounts/recover/confirm', { proof: first.proof, recoveryCode: CHOSEN_CODE })).status).toBe(200);
+    expect(await works(account.handle, CHOSEN_CODE)).toBe(401);
+    expect(await works(account.handle, first.recoveryCode)).toBe(200);
+  });
+
+  it('a tampered or foreign proof is 400 and changes nothing', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const other = await api.newAccount(uniqueId('r'));
+    const { proof } = await api.recover(account.handle, account.code);
+    const [handle, currentHash, nextHash, issuedAt, mac] = proof.split('.') as [string, string, string, string, string];
+    const forged = [
+      [handle, currentHash, await sha256Hex(CHOSEN_CODE), issuedAt, mac],
+      [other.handle, currentHash, nextHash, issuedAt, mac],
+      [handle, currentHash, nextHash, String(Number(issuedAt) + 1), mac],
+      [handle, currentHash, nextHash, issuedAt, `${mac.startsWith('A') ? 'B' : 'A'}${mac.slice(1)}`],
+    ].map((fields) => fields.join('.'));
+    const session = account.cookie.slice('pg_account='.length);
+    const ticket = await api.ticket(account.cookie, 'knight-tour');
+    for (const bad of [...forged, session, ticket, 'nope', '']) {
+      const { res } = await api.confirm(bad);
+      expect(res.status, bad).toBe(400);
+      expect(await res.json()).toEqual({ error: 'bad-proof' });
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+    expect(await works(account.handle, account.code)).toBe(200);
+  });
+
+  it('an expired proof is 410 and changes nothing', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const issued = Date.now() - RECOVERY_TTL_MS - 1000;
+    const proof = await issueRecovery(ACCOUNT_SECRET, account.handle, await sha256Hex(account.code), await sha256Hex(CHOSEN_CODE), issued);
+    const { res } = await api.confirm(proof);
+    expect(res.status).toBe(410);
+    expect(await res.json()).toEqual({ error: 'recovery-expired' });
+    expect(res.headers.get('set-cookie')).toBeNull();
+    expect(await works(account.handle, account.code)).toBe(200);
+  });
+
+  it('confirming closes the old cookie on all five account routes and opens the new one', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const first = await api.recover(account.handle, account.code);
+    const fresh = cookieOf((await api.confirm(first.proof)).res);
+    const ticket = { game: 'knight-tour', turnstile: 'XXXX.DUMMY.TOKEN.XXXX', signals: HUMAN_SIGNALS };
+    const routes: [string, (cookie: string) => Promise<Response>][] = [
+      ['all records', (cookie) => api.get('/api/accounts/me/records', { Cookie: cookie })],
+      ['board records', (cookie) => api.get(`/api/records/${KNIGHT}/me`, { Cookie: cookie })],
+      ['ticket', (cookie) => api.post('/api/ranked/ticket', ticket, { Cookie: cookie })],
+      ['report', (cookie) => api.post(`/api/records/${KNIGHT}/report`, { handle: 'nobody' }, { Cookie: cookie })],
+    ];
+    expect(await signedInAs(account.cookie)).toBeNull();
+    expect(await signedInAs(fresh)).toBe(account.handle);
+    for (const [name, send] of routes) {
+      const closed = await send(account.cookie);
+      expect(closed.status, name).toBe(401);
+      expect(await closed.json(), name).toEqual({ error: 'no-account' });
+      expect((await send(fresh)).status, name).toBe(200);
+    }
   });
 });
 
@@ -321,35 +477,34 @@ describe('reports and owner decisions', () => {
     expect(await inRanking(KNIGHT, p.handle)).toBe(true);
   });
 
-  it('a report hides the record, owner approval restores it and a later report no longer hides it', async () => {
+  it('the third report hides the record, owner approval restores it and later reports no longer hide it', async () => {
     const author = await player();
-    const reporter = await api.newAccount(uniqueId('q'));
     await api.finish({ ticket: author.ticket });
     expect(await inRanking(KNIGHT, author.handle)).toBe(true);
 
-    const first = await api.report(KNIGHT, reporter.cookie, author.handle);
-    expect(await first.res.json()).toEqual({ hidden: true });
+    const reports = await api.reportByMany(KNIGHT, author.handle, 3);
+    expect(reports.map((r) => r.hidden)).toEqual([false, false, true]);
     expect(await inRanking(KNIGHT, author.handle)).toBe(false);
     expect(await inReviews(KNIGHT, author.handle)).toBe(true);
     expect((await api.mine(KNIGHT, author.cookie)).inReview).toBe(true);
 
-    const second = await api.report(KNIGHT, reporter.cookie, author.handle);
-    expect(await second.res.json()).toEqual({ hidden: false });
+    const repeat = await api.report(KNIGHT, reports[2]!.cookie, author.handle);
+    expect(await repeat.res.json()).toEqual({ hidden: true });
+    expect(repeat.rows).toBe(0);
 
     await api.decide(KNIGHT, author.handle, 'public', true);
     expect(await inRanking(KNIGHT, author.handle)).toBe(true);
     expect(await inReviews(KNIGHT, author.handle)).toBe(false);
 
-    const later = await api.report(KNIGHT, reporter.cookie, author.handle);
-    expect(await later.res.json()).toEqual({ hidden: false });
+    const later = await api.reportByMany(KNIGHT, author.handle, 3);
+    expect(later.map((r) => [r.hidden, r.rows])).toEqual([[false, 0], [false, 0], [false, 0]]);
     expect(await inRanking(KNIGHT, author.handle)).toBe(true);
   });
 
   it('a better mark does not bring a reported player back before the owner decides', async () => {
     const author = await player();
-    const reporter = await api.newAccount(uniqueId('q'));
     await api.finish({ ticket: author.ticket, result: { won: true, timeMs: 50_000 } });
-    await api.report(KNIGHT, reporter.cookie, author.handle);
+    await api.reportByMany(KNIGHT, author.handle, 3);
     await api.finish({ ticket: await api.ticket(author.cookie, 'knight-tour'), result: { won: true, timeMs: 40_000 } });
     expect(await inRanking(KNIGHT, author.handle)).toBe(false);
     expect(await inReviews(KNIGHT, author.handle)).toBe(true);
@@ -386,8 +541,106 @@ describe('reports and owner decisions', () => {
 
   it('reporting an unknown handle changes nothing', async () => {
     const reporter = await api.newAccount(uniqueId('u'));
-    const { res } = await api.report(KNIGHT, reporter.cookie, uniqueId('z'));
+    const { res, rows } = await api.report(KNIGHT, reporter.cookie, uniqueId('z'));
     expect(await res.json()).toEqual({ hidden: false });
+    expect(rows).toBe(0);
+  });
+
+  it('reporting a player without a public mark changes nothing', async () => {
+    const author = await player();
+    await api.finish({ ticket: author.ticket, mode: 'room' });
+    const reports = await api.reportByMany(KNIGHT, author.handle, 3);
+    expect(reports.map((r) => [r.hidden, r.rows])).toEqual([[false, 0], [false, 0], [false, 0]]);
+  });
+
+  it('one and two reports leave the record visible and out of the queue', async () => {
+    const author = await published(100);
+    for (let i = 0; i < 2; i++) {
+      const [counted] = await api.reportByMany(QUIET, author.handle, 1);
+      expect(counted!.hidden).toBe(false);
+      expect(await inRanking(QUIET, author.handle)).toBe(true);
+      expect(await inReviews(QUIET, author.handle)).toBe(false);
+      expect((await api.mine(QUIET, author.cookie)).inReview).toBe(false);
+    }
+    expect((await api.reportByMany(QUIET, author.handle, 1))[0]!.hidden).toBe(true);
+    expect(await inRanking(QUIET, author.handle)).toBe(false);
+    expect(await inReviews(QUIET, author.handle)).toBe(true);
+    const [late] = await api.reportByMany(QUIET, author.handle, 1);
+    expect(late).toMatchObject({ hidden: true, rows: 0 });
+  });
+
+  it('one account reporting three times counts once', async () => {
+    const author = await published(101);
+    const reporter = await api.newAccount(uniqueId('q'));
+    for (let i = 0; i < 3; i++) expect((await report(reporter, author.handle)).hidden).toBe(false);
+    expect(await inRanking(QUIET, author.handle)).toBe(true);
+    const others = await api.reportByMany(QUIET, author.handle, 2);
+    expect(others.map((r) => r.hidden)).toEqual([false, true]);
+  });
+
+  it('a self-report does not count', async () => {
+    const author = await published(102);
+    expect(await report(author, author.handle)).toEqual({ hidden: false, rows: 0 });
+    await api.reportByMany(QUIET, author.handle, 2);
+    expect(await report(author, author.handle)).toEqual({ hidden: false, rows: 0 });
+    expect(await inRanking(QUIET, author.handle)).toBe(true);
+  });
+
+  it('a better mark keeps the reports already counted', async () => {
+    const author = await published(104);
+    await api.reportByMany(QUIET, author.handle, 2);
+    await publish(author, 103);
+    expect((await api.mine(QUIET, author.cookie)).public).toMatchObject({ timeMs: 103, state: 'ok' });
+    expect((await api.reportByMany(QUIET, author.handle, 1))[0]!.hidden).toBe(true);
+    expect(await inRanking(QUIET, author.handle)).toBe(false);
+  });
+
+  it('owner approval clears the reports: a later mark needs three new ones', async () => {
+    const author = await published(107);
+    await api.reportByMany(QUIET, author.handle, 2);
+    await api.decide(QUIET, author.handle, 'public', true, author.attemptId);
+    await publish(author, 106);
+    const later = await api.reportByMany(QUIET, author.handle, 3);
+    expect(later.map((r) => r.hidden)).toEqual([false, false, true]);
+  });
+
+  it('owner removal clears the reports: a new mark needs three new ones', async () => {
+    const author = await published(108);
+    const before = await api.reportByMany(QUIET, author.handle, 2);
+    await api.decide(QUIET, author.handle, 'public', false, author.attemptId);
+    await publish(author, 109);
+    for (const reporter of before) expect(await report(reporter, author.handle)).toEqual({ hidden: false, rows: 1 });
+    expect(await inRanking(QUIET, author.handle)).toBe(true);
+    expect((await api.reportByMany(QUIET, author.handle, 1))[0]!.hidden).toBe(true);
+  });
+
+  it('rejecting a pending mark keeps the reports of the public one', async () => {
+    const author = await published(111);
+    await api.reportByMany(QUIET, author.handle, 2);
+    const pending = await publish(author, 110, 'suspect');
+    const { res } = await api.decide(QUIET, author.handle, 'pending', false, pending);
+    expect(await res.json()).toEqual({ changed: true });
+    expect((await api.reportByMany(QUIET, author.handle, 1))[0]!.hidden).toBe(true);
+  });
+
+  it('never tells anyone who reported', async () => {
+    const author = await published(112);
+    const read = async (path: string, headers?: Record<string, string>) => (await api.get(path, headers)).text();
+    const views = async () => [
+      await read(`/api/records/${QUIET}/me`, { Cookie: author.cookie }),
+      await read('/api/accounts/me/records', { Cookie: author.cookie }),
+      await read(`/api/records/${QUIET}`),
+      await read('/api/admin/reviews', { Authorization: `Bearer ${ADMIN}` }),
+    ];
+    const first = await api.reportByMany(QUIET, author.handle, 2);
+    const visible = await views();
+    expect(visible[2]).toContain(author.handle);
+    const third = await api.reportByMany(QUIET, author.handle, 1);
+    const hidden = await views();
+    expect(hidden[3]).toContain(author.handle);
+    for (const reporter of [...first, ...third]) {
+      for (const body of [...visible, ...hidden]) expect(body).not.toContain(reporter.handle);
+    }
   });
 });
 
@@ -481,13 +734,12 @@ describe('top 10, rank and pendingAt', () => {
 
   it('a reported record leaves the standings: its owner has no rank and those below move up', async () => {
     const [first, second, third] = [await player(), await player(), await player()];
-    const reporter = await api.newAccount(uniqueId('q'));
     for (const [p, timeMs] of [[first, 10], [second, 20], [third, 30]] as const) {
       await api.finish({ ticket: p.ticket, seed: '6:a1', result: { won: true, timeMs } });
     }
     expect((await mineRank('knight-tour-6', second.cookie)).rank).toBe(2);
     expect((await mineRank('knight-tour-6', third.cookie)).rank).toBe(3);
-    expect(await (await api.report('knight-tour-6', reporter.cookie, second.handle)).res.json()).toEqual({ hidden: true });
+    expect((await api.reportByMany('knight-tour-6', second.handle, 3)).at(-1)!.hidden).toBe(true);
     const hidden = await mineRank('knight-tour-6', second.cookie);
     expect(hidden.rank).toBeNull();
     expect(hidden.inReview).toBe(true);

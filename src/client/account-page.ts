@@ -1,5 +1,5 @@
 import { BOARD_LABELS } from '../shared/boards';
-import { createAccount, currentHandle, logout, rankedConfig, recoverAccount } from './account';
+import { confirmRecovery, createAccount, currentHandle, logout, rankedConfig, startRecovery } from './account';
 import { h, header } from './dom';
 import { marksToClaim } from './local-marks';
 import { mountTurnstile, type TurnstileWidget } from './turnstile';
@@ -14,6 +14,8 @@ const ERRORS: Record<string, string> = {
   'bad-credentials': 'El identificador o el código no coinciden.',
   'rate-limited': 'Demasiados intentos. Espera un minuto.',
   'not-configured': 'Las cuentas aún no están disponibles en este sitio.',
+  'recovery-expired': 'Pasó demasiado tiempo. Entra de nuevo con este código; si no funciona, usa el anterior.',
+  'code-changed': 'Este código no quedó activo: el tuyo ya se cambió en otra recuperación. Entra con el código que guardaste en esa.',
 };
 
 export function renderAccount(root: HTMLElement, go: (path: string) => void): () => void {
@@ -40,7 +42,7 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
         'div',
         { class: 'flex flex-col gap-3 rounded-3xl bg-paper p-4 sm:p-6' },
         h('p', {}, 'Entraste como ', h('strong', {}, `@${handle}`), '.'),
-        h('p', { class: 'text-sm text-muted' }, 'Para entrar en otro dispositivo usa tu identificador y tu código de recuperación.'),
+        h('p', { class: 'text-sm text-muted' }, 'Para entrar en otro dispositivo usa tu identificador y tu código de recuperación. Al hacerlo te daremos un código nuevo y se cerrará la sesión en este.'),
         h('a', { href: '/records', class: primaryClass }, 'Mis récords'),
         h('a', { href: '/ranking', class: secondaryClass }, 'Ver el ranking'),
         h(
@@ -59,7 +61,51 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
     );
   }
 
-  function showRecoveryCode(handle: string, code: string, claimed: string[]): void {
+  function showNewAccount(handle: string, code: string, claimed: string[]): void {
+    showRecoveryCode(
+      `Listo, @${handle}`,
+      'Este es tu código de recuperación. Guárdalo ahora: no lo volveremos a mostrar.',
+      code,
+      h('p', { class: 'text-sm text-muted' }, 'Con tu identificador y este código entras desde cualquier dispositivo. Sin él no podemos recuperar tu cuenta.'),
+      claimed.length > 0
+        ? h('p', { class: 'text-sm' }, `Sumamos tus marcas de este dispositivo: ${claimed.map((b) => BOARD_LABELS[b as keyof typeof BOARD_LABELS] ?? b).join(', ')}.`)
+        : null,
+      h('button', { type: 'button', class: primaryClass, onclick: () => go('/ranking') }, 'Ya lo guardé'),
+    );
+  }
+
+  function showCodeChange(handle: string, code: string, proof: string): void {
+    const error = h('p', { class: 'min-h-5 text-sm text-accent', role: 'alert' });
+    const confirm = h('button', { type: 'button', class: primaryClass }, 'Ya lo guardé, entrar');
+    const cancel = h('button', { type: 'button', class: secondaryClass, onclick: () => showForms('recover') }, 'Volver');
+    confirm.addEventListener('click', async () => {
+      error.textContent = '';
+      confirm.disabled = cancel.disabled = true;
+      const res = await confirmRecovery(proof);
+      if (disposed) return;
+      if (res.ok) return showSignedIn(res.body.handle);
+      cancel.disabled = false;
+      confirm.disabled = res.body.error === 'recovery-expired' || res.body.error === 'code-changed';
+      error.textContent =
+        ERRORS[res.body.error ?? ''] ?? 'No supimos si el cambio llegó. Inténtalo de nuevo y conserva los dos códigos, este y el anterior, hasta que entres.';
+    });
+    showRecoveryCode(
+      `Tu código nuevo, @${handle}`,
+      'Guárdalo ahora, porque no lo volveremos a mostrar, y no borres el anterior hasta que hayas entrado.',
+      code,
+      h(
+        'p',
+        { class: 'rounded-xl bg-[#fff4dc] p-3 text-sm' },
+        h('strong', {}, 'Al entrar, tu código anterior deja de servir y se cierra la sesión en tus otros dispositivos.'),
+        ' Hasta entonces solo vale el anterior.',
+      ),
+      error,
+      confirm,
+      cancel,
+    );
+  }
+
+  function showRecoveryCode(title: string, lead: string, code: string, ...rest: (HTMLElement | null)[]): void {
     widget?.remove();
     widget = null;
     const copy = h('button', { type: 'button', class: secondaryClass }, 'Copiar el código');
@@ -67,18 +113,14 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
       void navigator.clipboard?.writeText(code).then(() => (copy.textContent = 'Copiado'));
     });
     main.replaceChildren(
-      h('h1', { class: 'font-display text-3xl font-bold' }, `Listo, @${handle}`),
+      h('h1', { class: 'font-display text-3xl font-bold' }, title),
       h(
         'div',
         { class: 'flex flex-col gap-3 rounded-3xl bg-paper p-4 sm:p-6' },
-        h('p', { class: 'font-semibold' }, 'Este es tu código de recuperación. Guárdalo ahora: no lo volveremos a mostrar.'),
+        h('p', { class: 'font-semibold' }, lead),
         h('p', { class: 'rounded-xl bg-white p-3 text-center font-mono text-lg font-bold tracking-wider break-all select-all', 'data-testid': 'recovery-code' }, code),
-        h('p', { class: 'text-sm text-muted' }, 'Con tu identificador y este código entras desde cualquier dispositivo. Sin él no podemos recuperar tu cuenta.'),
-        claimed.length > 0
-          ? h('p', { class: 'text-sm' }, `Sumamos tus marcas de este dispositivo: ${claimed.map((b) => BOARD_LABELS[b as keyof typeof BOARD_LABELS] ?? b).join(', ')}.`)
-          : null,
         copy,
-        h('button', { type: 'button', class: primaryClass, onclick: () => go('/ranking') }, 'Ya lo guardé'),
+        rest,
       ),
     );
   }
@@ -96,7 +138,7 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
       maxlength: 20,
       placeholder: 'tu_identificador',
     });
-    const submit = h('button', { type: 'submit', class: primaryClass }, tab === 'create' ? 'Crear cuenta' : 'Entrar');
+    const submit = h('button', { type: 'submit', class: primaryClass }, tab === 'create' ? 'Crear cuenta' : 'Continuar');
     const tabs = (['create', 'recover'] as const).map((value) =>
       h(
         'button',
@@ -118,7 +160,10 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
     const slot = h('div', { class: 'min-h-16' });
     if (tab === 'recover') {
       codeInput = h('input', { id: 'code', class: `${fieldClass} font-mono uppercase`, autocomplete: 'off', placeholder: 'ABCD-EFGH-…' });
-      fields.push(h('div', { class: 'flex flex-col gap-1.5' }, h('label', { for: 'code', class: 'text-sm text-muted' }, 'Código de recuperación'), codeInput));
+      fields.push(
+        h('div', { class: 'flex flex-col gap-1.5' }, h('label', { for: 'code', class: 'text-sm text-muted' }, 'Código de recuperación'), codeInput),
+        h('p', { class: 'text-sm text-muted' }, 'Antes de entrar te daremos un código nuevo para la próxima vez.'),
+      );
     } else {
       const local = marksToClaim();
       if (local.length > 0) {
@@ -151,8 +196,9 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
           submit.disabled = true;
           try {
             if (tab === 'recover') {
-              const res = await recoverAccount(handleInput.value, codeInput?.value ?? '');
-              if (res.ok) return showSignedIn(res.body.handle);
+              const res = await startRecovery(handleInput.value, codeInput?.value ?? '');
+              if (disposed) return;
+              if (res.ok) return showCodeChange(res.body.handle, res.body.recoveryCode, res.body.proof);
               error.textContent = ERRORS[res.body.error ?? ''] ?? 'No pudimos entrar. Inténtalo de nuevo.';
               return;
             }
@@ -163,7 +209,7 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
             const token = await widget.token();
             const res = await createAccount(handleInput.value, token, claimBox?.checked ?? false);
             widget.spend();
-            if (res.ok) return showRecoveryCode(res.body.handle, res.body.recoveryCode, res.body.claimed);
+            if (res.ok) return showNewAccount(res.body.handle, res.body.recoveryCode, res.body.claimed);
             error.textContent = ERRORS[res.body.error ?? ''] ?? 'No pudimos crear la cuenta. Inténtalo de nuevo.';
           } finally {
             submit.disabled = false;

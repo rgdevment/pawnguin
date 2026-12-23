@@ -16,6 +16,7 @@ async function freePort(): Promise<number> {
 
 export const DUMMY_TOKEN = 'XXXX.DUMMY.TOKEN.XXXX';
 export const ADMIN = 'test-owner';
+export const ACCOUNT_SECRET = 'test-account-secret';
 export const HUMAN_SIGNALS = { webdriver: false, trustedClick: true };
 
 const limiter = (id: string, limit = 1_000_000) => ({ type: 'ratelimit', namespace_id: id, simple: { limit, period: 60 } }) as const;
@@ -31,7 +32,7 @@ export async function startRankingWorker(persist: string, options: { registry?: 
       CREATE_LIMITER: limiter('1001'),
       LOOKUP_LIMITER: limiter('1002', options.limit),
       ACCOUNT_LIMITER: limiter('1003', options.limit),
-      ACCOUNT_SECRET: { type: 'plain_text', value: 'test-account-secret' },
+      ACCOUNT_SECRET: { type: 'plain_text', value: ACCOUNT_SECRET },
       TURNSTILE_SITE_KEY: { type: 'plain_text', value: '1x00000000000000000000AA' },
       TURNSTILE_SECRET: { type: 'plain_text', value: '1x0000000000000000000000000000000AA' },
       ADMIN_TOKEN: { type: 'plain_text', value: ADMIN },
@@ -63,6 +64,9 @@ export interface Api {
   reviews(): Promise<{ boards: { board: string; items: ReviewItem[] }[] }>;
   decide(board: string, handle: string, target: 'public' | 'pending', approve: boolean, attemptId?: string): Promise<{ rows: number; res: Response }>;
   report(board: string, cookie: string, handle: string): Promise<{ rows: number; res: Response }>;
+  reportByMany(board: string, handle: string, count: number): Promise<{ handle: string; cookie: string; rows: number; hidden: boolean }[]>;
+  recover(handle: string, code: string): Promise<{ rows: number; res: Response; recoveryCode: string; proof: string }>;
+  confirm(proof: string): Promise<{ rows: number; res: Response; cookie: string }>;
 }
 
 interface ReviewItem {
@@ -85,6 +89,7 @@ export interface Attempt {
 }
 
 export const rows = (res: Response): number => Number(res.headers.get('x-rows-written') ?? NaN);
+export const cookieOf = (res: Response): string => (res.headers.get('set-cookie') ?? '').split(';')[0]!;
 
 let counter = 0;
 export const uniqueId = (prefix: string): string => `${prefix}${Date.now().toString(36)}${(counter++).toString(36)}`.slice(0, 20);
@@ -99,7 +104,7 @@ export function apiFor(origin: string): Api {
     async newAccount(handle, marks) {
       const res = await api.post('/api/accounts', { handle, turnstile: DUMMY_TOKEN, ...(marks ? { marks } : {}) });
       const body = (await res.clone().json()) as { recoveryCode?: string };
-      const cookie = (res.headers.get('set-cookie') ?? '').split(';')[0]!;
+      const cookie = cookieOf(res);
       return { handle, cookie, code: body.recoveryCode ?? '', res, rows: rows(res) };
     },
     async ticket(cookie, game, signals = HUMAN_SIGNALS) {
@@ -142,6 +147,25 @@ export function apiFor(origin: string): Api {
     async report(board, cookie, handle) {
       const res = await api.post(`/api/records/${board}/report`, { handle }, { Cookie: cookie });
       return { rows: rows(res), res };
+    },
+    async reportByMany(board, handle, count) {
+      const reports = [];
+      for (let i = 0; i < count; i++) {
+        const reporter = await api.newAccount(uniqueId('q'));
+        const report = await api.report(board, reporter.cookie, handle);
+        const { hidden } = (await report.res.json()) as { hidden: boolean };
+        reports.push({ handle: reporter.handle, cookie: reporter.cookie, rows: report.rows, hidden });
+      }
+      return reports;
+    },
+    async recover(handle, code) {
+      const res = await api.post('/api/accounts/recover', { handle, code });
+      const body = (await res.clone().json()) as { recoveryCode?: string; proof?: string };
+      return { rows: rows(res), res, recoveryCode: body.recoveryCode ?? '', proof: body.proof ?? '' };
+    },
+    async confirm(proof) {
+      const res = await api.post('/api/accounts/recover/confirm', { proof });
+      return { rows: rows(res), res, cookie: cookieOf(res) };
     },
   };
   return api;

@@ -92,7 +92,15 @@ export function renderRanking(root: HTMLElement, go: (path: string) => void, req
       const res = await api<{ hidden: boolean }>(`/api/records/${board}/report`, { method: 'POST', body: { handle: entry.handle } });
       if (!res.ok) {
         flag.disabled = false;
-        notice.replaceChildren(h('p', { class: 'rounded-xl bg-accent-soft px-3.5 py-2.5 text-sm' }, 'No pudimos enviar el reporte. Inténtalo de nuevo.'));
+        const text = res.status === 401 ? 'Tu sesión se cerró. Entra de nuevo en «Tu cuenta» para reportar.' : 'No pudimos enviar el reporte. Inténtalo de nuevo.';
+        notice.replaceChildren(h('p', { class: 'rounded-xl bg-accent-soft px-3.5 py-2.5 text-sm' }, text));
+        return;
+      }
+      if (!res.body.hidden) {
+        flag.setAttribute('aria-label', `Ya enviaste tu reporte de @${entry.handle}`);
+        notice.replaceChildren(
+          h('p', { class: 'rounded-xl bg-ink px-3.5 py-2.5 text-sm text-white' }, 'Gracias, recibimos tu reporte. El récord sigue en el ranking: pasa a revisión cuando lo reportan varias personas.'),
+        );
         return;
       }
       flag.setAttribute('aria-label', 'Récord en revisión');

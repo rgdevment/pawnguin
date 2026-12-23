@@ -7,8 +7,11 @@ const IMPROVING_ATTEMPT_BUDGET = 1;
 const NON_IMPROVING_ATTEMPT_BUDGET = 0;
 const DUPLICATE_HOOK_BUDGET = 0;
 const REJECT_BUDGET = 0;
-const FIRST_REPORT_BUDGET = 1;
-const SECOND_REPORT_BUDGET = 0;
+const NEW_REPORT_ROWS = 1;
+const REPEATED_REPORT_ROWS = 0;
+const RECOVERY_OFFER_ROWS = 0;
+const RECOVERY_CONFIRM_ROWS = 1;
+const REPEATED_CONFIRM_ROWS = 0;
 const REVIEW_DECISION_BUDGET = 1;
 
 let tw: TestWorker;
@@ -76,15 +79,24 @@ describe('SQLite rows written per operation', () => {
     expect(rejected.rows).toBeLessThanOrEqual(REJECT_BUDGET);
   });
 
-  it('a report writes one row, the repeat none', async () => {
+  it('each new report writes one row, also the one that hides, and a repeat none', async () => {
     const author = await player();
-    const reporter = await api.newAccount(uniqueId('r'));
     await api.finish({ ticket: author.ticket });
-    const first = await api.report('knight-tour-8', reporter.cookie, author.handle);
-    expect(first.rows).toBeLessThanOrEqual(FIRST_REPORT_BUDGET);
-    expect(first.rows).toBeGreaterThan(0);
-    const second = await api.report('knight-tour-8', reporter.cookie, author.handle);
-    expect(second.rows).toBeLessThanOrEqual(SECOND_REPORT_BUDGET);
+    for (let i = 0; i < 3; i++) {
+      const [report] = await api.reportByMany('knight-tour-8', author.handle, 1);
+      expect(report!.rows).toBe(NEW_REPORT_ROWS);
+      expect(report!.hidden).toBe(i === 2);
+      const repeat = await api.report('knight-tour-8', report!.cookie, author.handle);
+      expect(repeat.rows).toBe(REPEATED_REPORT_ROWS);
+    }
+  });
+
+  it('recovering writes one row, only on the first confirmation', async () => {
+    const account = await api.newAccount(uniqueId('c'));
+    const offer = await api.recover(account.handle, account.code);
+    expect(offer.rows).toBe(RECOVERY_OFFER_ROWS);
+    expect((await api.confirm(offer.proof)).rows).toBe(RECOVERY_CONFIRM_ROWS);
+    expect((await api.confirm(offer.proof)).rows).toBe(REPEATED_CONFIRM_ROWS);
   });
 
   it('a review decision stays within budget', async () => {

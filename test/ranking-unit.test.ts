@@ -1,6 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sign, verify } from '../src/server/accounts/tokens';
-import { SESSION_COOKIE, clearedSessionCookie, readCookie, sessionCookie, sessionHandle } from '../src/server/accounts/session';
+import { SESSION_COOKIE, clearedSessionCookie, readCookie, sessionCookie, sessionHandle, sessionKey } from '../src/server/accounts/session';
+import { RECOVERY_TTL_MS, issueRecovery, readRecovery } from '../src/server/accounts/recovery';
 import { worstVerdict } from '../src/server/records/verdicts';
 import { TICKET_START_WINDOW_MS, issueTicket, readTicket, startedInWindow } from '../src/server/records/ticket';
 import { isAutomated, parseSignals } from '../src/server/security/signals';
@@ -11,6 +12,10 @@ import { randomTrialSeed } from '../src/server/games/seeds';
 
 const SECRET = 'unit-secret';
 const DUMMY = 'XXXX.DUMMY.TOKEN.XXXX';
+const CODE_HASH = 'a'.repeat(64);
+const NEXT_HASH = 'b'.repeat(64);
+const open = async () => true;
+const withSession = (token: string) => new Request('http://localhost/', { headers: { Cookie: `${SESSION_COOKIE}=${token}` } });
 
 describe('boardKey', () => {
   it('maps knight tour seeds to their size', () => {
@@ -157,30 +162,126 @@ describe('sign and verify', () => {
   });
   it('an account cookie never verifies as a ticket and a ticket never as a session', async () => {
     const request = new Request('http://localhost/api/x');
-    const cookie = (await sessionCookie(request, SECRET, 'alice')).split(';')[0]!;
+    const cookie = (await sessionCookie(request, SECRET, 'alice', CODE_HASH)).split(';')[0]!;
     const token = cookie.slice(`${SESSION_COOKIE}=`.length);
     expect(await readTicket(SECRET, token)).toBeNull();
     const ticket = await issueTicket(SECRET, 'alice', 'knight-tour', false);
     const asCookie = new Request('http://localhost/api/x', { headers: { Cookie: `${SESSION_COOKIE}=${ticket}` } });
-    expect(await sessionHandle(asCookie, SECRET)).toBeNull();
+    expect(await sessionHandle(asCookie, SECRET, open)).toBeNull();
   });
 });
 
 describe('session cookie', () => {
   it('is HttpOnly and SameSite=Lax, and Secure only over https', async () => {
-    const http = await sessionCookie(new Request('http://localhost/'), SECRET, 'alice');
+    const http = await sessionCookie(new Request('http://localhost/'), SECRET, 'alice', CODE_HASH);
     expect(http).toContain('HttpOnly');
     expect(http).toContain('SameSite=Lax');
     expect(http).not.toContain('Secure');
-    expect(await sessionCookie(new Request('https://pawnguin.test/'), SECRET, 'alice')).toContain('Secure');
+    expect(await sessionCookie(new Request('https://pawnguin.test/'), SECRET, 'alice', CODE_HASH)).toContain('Secure');
   });
   it('reads back the handle and clears with Max-Age=0', async () => {
-    const cookie = (await sessionCookie(new Request('http://localhost/'), SECRET, 'alice')).split(';')[0]!;
+    const cookie = (await sessionCookie(new Request('http://localhost/'), SECRET, 'alice', CODE_HASH)).split(';')[0]!;
     const request = new Request('http://localhost/', { headers: { Cookie: `other=1; ${cookie}` } });
     expect(readCookie(request, SESSION_COOKIE)).not.toBeNull();
-    expect(await sessionHandle(request, SECRET)).toBe('alice');
-    expect(await sessionHandle(request, undefined)).toBeNull();
+    expect(await sessionHandle(request, SECRET, open)).toBe('alice');
+    expect(await sessionHandle(request, undefined, open)).toBeNull();
     expect(clearedSessionCookie(new Request('http://localhost/'))).toContain('Max-Age=0');
+  });
+
+  async function session() {
+    const cookie = (await sessionCookie(new Request('http://localhost/'), SECRET, 'alice', CODE_HASH)).split(';')[0]!;
+    return withSession(cookie.slice(`${SESSION_COOKIE}=`.length));
+  }
+
+  it('asks whether the session is still open with the key of the code', async () => {
+    const isOpen = vi.fn(async () => false);
+    expect(await sessionHandle(await session(), SECRET, isOpen)).toBeNull();
+    expect(isOpen).toHaveBeenCalledWith('alice', await sessionKey(CODE_HASH));
+    expect(await sessionKey(CODE_HASH)).not.toBe(await sessionKey(NEXT_HASH));
+  });
+
+  it('propagates a failed check instead of answering with the handle', async () => {
+    const failing = async (): Promise<boolean> => {
+      throw new Error('storage down');
+    };
+    await expect(sessionHandle(await session(), SECRET, failing)).rejects.toThrow('storage down');
+  });
+
+  it('answers 503 on every account route when the check fails', async () => {
+    const limiter = { limit: async () => ({ success: true }) };
+    const failing = {
+      getByName: () => ({
+        isSessionOpen: async () => {
+          throw new Error('storage down');
+        },
+      }),
+    };
+    const env = { ACCOUNT_SECRET: SECRET, TURNSTILE_SECRET: 'x', ACCOUNT_LIMITER: limiter, LOOKUP_LIMITER: limiter, ACCOUNTS: failing };
+    // Imported by URL because this module needs the Workers types, which the tests' tsconfig leaves out.
+    const { handleRankingApi } = await import(new URL('../src/server/ranking-api.ts', import.meta.url).href);
+    const Cookie = (await session()).headers.get('Cookie')!;
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    for (const [method, path] of [
+      ['GET', '/api/accounts/me'],
+      ['GET', '/api/accounts/me/records'],
+      ['GET', '/api/records/knight-tour-8/me'],
+      ['POST', '/api/ranked/ticket'],
+      ['POST', '/api/records/knight-tour-8/report'],
+    ] as const) {
+      const res = await handleRankingApi(new Request(`http://localhost${path}`, { method, headers: { Cookie, Origin: 'http://localhost' } }), env);
+      expect(res.status, path).toBe(503);
+      expect(await res.json(), path).toEqual({ error: 'unavailable' });
+    }
+    logged.mockRestore();
+  });
+
+  it('rejects a cookie in the old format without checking it', async () => {
+    const isOpen = vi.fn(open);
+    const legacy = await sign(SECRET, 'account-v1', ['alice', String(Date.now())]);
+    const oldPurpose = await sign(SECRET, 'account-v1', ['alice', String(Date.now()), await sessionKey(CODE_HASH)]);
+    expect(await sessionHandle(withSession(legacy), SECRET, isOpen)).toBeNull();
+    expect(await sessionHandle(withSession(oldPurpose), SECRET, isOpen)).toBeNull();
+    expect(isOpen).not.toHaveBeenCalled();
+  });
+});
+
+describe('recovery proof', () => {
+  const issued = 1_000_000;
+  const proof = () => issueRecovery(SECRET, 'alice', CODE_HASH, NEXT_HASH, issued);
+
+  it('round-trips the handle and both hashes', async () => {
+    expect(await readRecovery(SECRET, await proof(), issued)).toEqual({ handle: 'alice', currentHash: CODE_HASH, nextHash: NEXT_HASH, expired: false });
+  });
+
+  it('expires just after ten minutes', async () => {
+    const token = await proof();
+    expect(RECOVERY_TTL_MS).toBe(600_000);
+    expect((await readRecovery(SECRET, token, issued + RECOVERY_TTL_MS))?.expired).toBe(false);
+    expect((await readRecovery(SECRET, token, issued + RECOVERY_TTL_MS + 1))?.expired).toBe(true);
+  });
+
+  it('rejects tampered, foreign-secret, non-string and bad-handle proofs', async () => {
+    const token = await proof();
+    expect(await readRecovery(SECRET, token.replace(NEXT_HASH, CODE_HASH), issued)).toBeNull();
+    expect(await readRecovery('nope', token, issued)).toBeNull();
+    expect(await readRecovery(SECRET, undefined, issued)).toBeNull();
+    expect(await readRecovery(SECRET, await issueRecovery(SECRET, 'A!', CODE_HASH, NEXT_HASH, issued), issued)).toBeNull();
+  });
+
+  it('a ticket or a cookie never reads as a proof, nor a proof as either', async () => {
+    const cookie = (await sessionCookie(new Request('http://localhost/'), SECRET, 'alice', CODE_HASH)).split(';')[0]!;
+    expect(await readRecovery(SECRET, cookie.slice(`${SESSION_COOKIE}=`.length))).toBeNull();
+    expect(await readRecovery(SECRET, await issueTicket(SECRET, 'alice', 'knight-tour', false))).toBeNull();
+    const token = await issueRecovery(SECRET, 'alice', CODE_HASH, NEXT_HASH);
+    expect(await readTicket(SECRET, token)).toBeNull();
+    expect(await sessionHandle(withSession(token), SECRET, open)).toBeNull();
+  });
+
+  it('is told apart by its purpose, not only by its number of fields', async () => {
+    const otherPurpose = await sign(SECRET, 'account-v2', ['alice', CODE_HASH, NEXT_HASH, String(issued)]);
+    expect(await readRecovery(SECRET, otherPurpose, issued)).toBeNull();
+    const asSession = await sign(SECRET, 'recover-v1', ['alice', String(Date.now()), await sessionKey(CODE_HASH)]);
+    expect(await sessionHandle(withSession(asSession), SECRET, open)).toBeNull();
   });
 });
 

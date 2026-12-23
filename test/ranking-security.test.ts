@@ -46,4 +46,10 @@ describe('guesses are limited per IP', () => {
     expect(statuses[0]).toBe(401);
     expect(statuses).toContain(429);
   });
+
+  it('recovery confirmations', async () => {
+    const statuses = await burst(() => api.post('/api/accounts/recover/confirm', { proof: 'nope' }));
+    expect(statuses[0]).toBe(400);
+    expect(statuses).toContain(429);
+  });
 });
