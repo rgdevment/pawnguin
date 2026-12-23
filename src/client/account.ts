@@ -59,8 +59,13 @@ export async function createAccount(handle: string, turnstile: string, claimLoca
   return res;
 }
 
-export async function recoverAccount(handle: string, code: string) {
-  const res = await api<{ handle: string }>('/api/accounts/recover', { method: 'POST', body: { handle, code } });
+/** Only offers a new code: nothing changes, and nobody signs in, until `confirmRecovery`. */
+export function startRecovery(handle: string, code: string) {
+  return api<{ handle: string; recoveryCode: string; proof: string }>('/api/accounts/recover', { method: 'POST', body: { handle, code } });
+}
+
+export async function confirmRecovery(proof: string) {
+  const res = await api<{ handle: string }>('/api/accounts/recover/confirm', { method: 'POST', body: { proof } });
   if (res.ok) knownHandle = res.body.handle;
   return res;
 }

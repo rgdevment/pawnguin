@@ -1,7 +1,7 @@
-import { normalizeHandle, sign, verify } from './tokens';
+import { normalizeHandle, sha256Hex, sign, verify } from './tokens';
 
 export const SESSION_COOKIE = 'pg_account';
-const PURPOSE = 'account-v1';
+const PURPOSE = 'account-v2';
 const MAX_AGE_S = 400 * 24 * 60 * 60;
 
 export function readCookie(request: Request, name: string): string | null {
@@ -12,11 +12,19 @@ export function readCookie(request: Request, name: string): string | null {
   return null;
 }
 
-export async function sessionHandle(request: Request, secret: string | undefined): Promise<string | null> {
+// Derived from the recovery code's hash, so changing the code closes every session without storing any.
+export async function sessionKey(codeHash: string): Promise<string> {
+  return (await sha256Hex(`session|${codeHash}`)).slice(0, 32);
+}
+
+export type SessionCheck = (handle: string, key: string) => Promise<boolean>;
+
+export async function sessionHandle(request: Request, secret: string | undefined, isOpen: SessionCheck): Promise<string | null> {
   if (!secret) return null;
-  const fields = await verify(secret, PURPOSE, readCookie(request, SESSION_COOKIE), 2);
+  const fields = await verify(secret, PURPOSE, readCookie(request, SESSION_COOKIE), 3);
   if (!fields || !(Date.now() - Number(fields[1]) <= MAX_AGE_S * 1000)) return null;
-  return normalizeHandle(fields[0]);
+  const handle = normalizeHandle(fields[0]);
+  return handle && (await isOpen(handle, fields[2]!)) ? handle : null;
 }
 
 function attributes(request: Request, maxAge: number): string {
@@ -24,8 +32,8 @@ function attributes(request: Request, maxAge: number): string {
   return `Path=/; Max-Age=${maxAge}; HttpOnly; SameSite=Lax${secure}`;
 }
 
-export async function sessionCookie(request: Request, secret: string, handle: string): Promise<string> {
-  const token = await sign(secret, PURPOSE, [handle, String(Date.now())]);
+export async function sessionCookie(request: Request, secret: string, handle: string, codeHash: string): Promise<string> {
+  const token = await sign(secret, PURPOSE, [handle, String(Date.now()), await sessionKey(codeHash)]);
   return `${SESSION_COOKIE}=${token}; ${attributes(request, MAX_AGE_S)}`;
 }
 

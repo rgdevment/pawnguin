@@ -1,4 +1,5 @@
 import { emailSignIn } from './accounts/email';
+import { issueRecovery, readRecovery } from './accounts/recovery';
 import { clearedSessionCookie, sessionCookie, sessionHandle } from './accounts/session';
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sha256Hex } from './accounts/tokens';
 import type { RankingEnv } from './ranking-env';
@@ -28,6 +29,7 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/api\/accounts\/me\/records$/, handler: allMyRecords, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts$/, handler: createAccount, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts\/recover$/, handler: recover, limited: true },
+  { method: 'POST', pattern: /^\/api\/accounts\/recover\/confirm$/, handler: confirmRecovery, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts\/logout$/, handler: logout },
   { method: 'POST', pattern: /^\/api\/accounts\/email$/, handler: emailNotAvailable },
   { method: 'GET', pattern: /^\/api\/ranked\/config$/, handler: rankedConfig },
@@ -52,7 +54,30 @@ export async function handleRankingApi(request: Request, env: RankingEnv): Promi
     ? await env.ACCOUNT_LIMITER.limit({ key: `${route.pattern.source}:${client}` })
     : await env.LOOKUP_LIMITER.limit({ key: `ranking:${client}` });
   if (!success) return json({ error: 'rate-limited' }, 429);
-  return route.handler(request, env, route.pattern.exec(pathname)!.slice(1));
+  try {
+    return await route.handler(request, env, route.pattern.exec(pathname)!.slice(1));
+  } catch (error) {
+    if (!(error instanceof SessionUnavailable)) throw error;
+    console.error('session check failed', error.cause);
+    return json({ error: 'unavailable' }, 503);
+  }
+}
+
+class SessionUnavailable extends Error {}
+
+function accounts(env: RankingEnv) {
+  return env.ACCOUNTS.getByName('accounts');
+}
+
+// A failed check is an error, never an open session nor a signed-out answer.
+function signedInHandle(request: Request, env: RankingEnv): Promise<string | null> {
+  return sessionHandle(request, env.ACCOUNT_SECRET, async (handle, key) => {
+    try {
+      return await accounts(env).isSessionOpen(handle, key);
+    } catch (cause) {
+      throw new SessionUnavailable('session check failed', { cause });
+    }
+  });
 }
 
 function isAdminRoute(pathname: string): boolean {
@@ -64,7 +89,7 @@ function sameOrigin(request: Request): boolean {
 }
 
 async function me(request: Request, env: RankingEnv): Promise<Response> {
-  return json({ handle: await sessionHandle(request, env.ACCOUNT_SECRET) });
+  return json({ handle: await signedInHandle(request, env) });
 }
 
 async function createAccount(request: Request, env: RankingEnv): Promise<Response> {
@@ -76,13 +101,14 @@ async function createAccount(request: Request, env: RankingEnv): Promise<Respons
     return json({ error: 'turnstile-failed' }, 403);
   }
   const code = recoveryCode();
-  const created = await env.ACCOUNTS.getByName('accounts').create(handle, await sha256Hex(code));
+  const codeHash = await sha256Hex(code);
+  const created = await accounts(env).create(handle, codeHash);
   if (!created.value) return json({ error: 'handle-taken' }, 409);
   const claimed = await claimLocalMarks(env, handle, body?.['marks']);
   return json(
     { handle, recoveryCode: code, claimed: claimed.boards },
     201,
-    { 'Set-Cookie': await sessionCookie(request, env.ACCOUNT_SECRET, handle) },
+    { 'Set-Cookie': await sessionCookie(request, env.ACCOUNT_SECRET, handle, codeHash) },
     created.written + claimed.written,
     env,
   );
@@ -109,15 +135,30 @@ async function claimLocalMarks(env: RankingEnv, handle: string, input: unknown):
   return { boards, written };
 }
 
+// Changes nothing yet: the current code stays valid until the player confirms having saved the next one.
 async function recover(request: Request, env: RankingEnv): Promise<Response> {
   if (!env.ACCOUNT_SECRET) return json({ error: 'not-configured' }, 503);
   const body = await readBody(request);
   const handle = normalizeHandle(body?.['handle']);
   const code = normalizeRecoveryCode(body?.['code']);
-  if (!handle || !code || !(await env.ACCOUNTS.getByName('accounts').matches(handle, await sha256Hex(code)))) {
-    return json({ error: 'bad-credentials' }, 401);
-  }
-  return json({ handle }, 200, { 'Set-Cookie': await sessionCookie(request, env.ACCOUNT_SECRET, handle) });
+  if (!handle || !code) return json({ error: 'bad-credentials' }, 401);
+  const currentHash = await sha256Hex(code);
+  if (!(await accounts(env).matches(handle, currentHash))) return json({ error: 'bad-credentials' }, 401);
+  const nextCode = recoveryCode();
+  const proof = await issueRecovery(env.ACCOUNT_SECRET, handle, currentHash, await sha256Hex(nextCode));
+  return json({ handle, recoveryCode: nextCode, proof }, 200, {}, 0, env);
+}
+
+async function confirmRecovery(request: Request, env: RankingEnv): Promise<Response> {
+  if (!env.ACCOUNT_SECRET) return json({ error: 'not-configured' }, 503);
+  const recovery = await readRecovery(env.ACCOUNT_SECRET, (await readBody(request))?.['proof']);
+  if (!recovery) return json({ error: 'bad-proof' }, 400);
+  if (recovery.expired) return json({ error: 'recovery-expired' }, 410);
+  const { handle, currentHash, nextHash } = recovery;
+  const changed = await accounts(env).changeCode(handle, currentHash, nextHash);
+  if (!changed.value) return json({ error: 'code-changed' }, 409);
+  const cookie = await sessionCookie(request, env.ACCOUNT_SECRET, handle, nextHash);
+  return json({ handle }, 200, { 'Set-Cookie': cookie }, changed.written, env);
 }
 
 async function logout(request: Request): Promise<Response> {
@@ -136,7 +177,7 @@ async function rankedConfig(_request: Request, env: RankingEnv): Promise<Respons
 
 async function rankedTicket(request: Request, env: RankingEnv): Promise<Response> {
   if (!env.ACCOUNT_SECRET || !env.TURNSTILE_SECRET) return json({ error: 'not-configured' }, 503);
-  const handle = await sessionHandle(request, env.ACCOUNT_SECRET);
+  const handle = await signedInHandle(request, env);
   if (!handle) return json({ error: 'no-account' }, 401);
   const body = await readBody(request);
   const game = body?.['game'];
@@ -156,13 +197,13 @@ async function ranking(_request: Request, env: RankingEnv, [board]: string[]): P
 
 async function myRecords(request: Request, env: RankingEnv, [board]: string[]): Promise<Response> {
   if (!isBoardKey(board)) return json({ error: 'not-found' }, 404);
-  const handle = await sessionHandle(request, env.ACCOUNT_SECRET);
+  const handle = await signedInHandle(request, env);
   if (!handle) return json({ error: 'no-account' }, 401);
   return json(await env.LEADERBOARDS.getByName(board).mine(handle));
 }
 
 async function allMyRecords(request: Request, env: RankingEnv): Promise<Response> {
-  const handle = await sessionHandle(request, env.ACCOUNT_SECRET);
+  const handle = await signedInHandle(request, env);
   if (!handle) return json({ error: 'no-account' }, 401);
   const boards = await Promise.all(RANKED_BOARDS.map(async (board) => ({ board, ...(await env.LEADERBOARDS.getByName(board).mine(handle)) })));
   return json({ handle, boards });
@@ -170,10 +211,11 @@ async function allMyRecords(request: Request, env: RankingEnv): Promise<Response
 
 async function report(request: Request, env: RankingEnv, [board]: string[]): Promise<Response> {
   if (!isBoardKey(board)) return json({ error: 'not-found' }, 404);
-  if (!(await sessionHandle(request, env.ACCOUNT_SECRET))) return json({ error: 'no-account' }, 401);
+  const reporter = await signedInHandle(request, env);
+  if (!reporter) return json({ error: 'no-account' }, 401);
   const handle = normalizeHandle((await readBody(request))?.['handle']);
   if (!handle) return json({ error: 'bad-handle' }, 400);
-  const result = await env.LEADERBOARDS.getByName(board).report(handle);
+  const result = await env.LEADERBOARDS.getByName(board).report(handle, reporter);
   return json({ hidden: result.value }, 200, {}, result.written, env);
 }
 

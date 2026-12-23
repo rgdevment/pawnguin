@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cachedHandle, currentHandle, rankedConfig } from '../src/client/account';
+import { cachedHandle, confirmRecovery, currentHandle, rankedConfig, startRecovery } from '../src/client/account';
 import { rankedStatus } from '../src/client/ranked-attempt';
 import { localMarks, restoreLocalMark, saveLocalMark } from '../src/client/local-marks';
 
@@ -75,6 +75,35 @@ describe('account answers through a network failure', () => {
     expect(await rankedConfig()).toBeNull();
     online({ siteKey: 'k', boards: [] });
     expect(await rankedConfig()).toEqual({ siteKey: 'k', boards: [] });
+  });
+});
+
+describe('the known handle through a recovery', () => {
+  const answers = (body: unknown, status = 200) => vi.stubGlobal('fetch', async () => Response.json(body, { status }));
+
+  beforeEach(async () => {
+    answers({ handle: 'ann' });
+    await currentHandle();
+  });
+
+  it('startRecovery leaves it as it was', async () => {
+    answers({ handle: 'bob', recoveryCode: 'code', proof: 'proof' });
+    expect((await startRecovery('bob', 'old')).ok).toBe(true);
+    expect(cachedHandle()).toBe('ann');
+  });
+
+  it('confirmRecovery sets it only when the server answers ok', async () => {
+    answers({ error: 'code-changed' }, 409);
+    expect((await confirmRecovery('proof')).ok).toBe(false);
+    expect(cachedHandle()).toBe('ann');
+    vi.stubGlobal('fetch', async () => {
+      throw new TypeError('offline');
+    });
+    expect((await confirmRecovery('proof')).ok).toBe(false);
+    expect(cachedHandle()).toBe('ann');
+    answers({ handle: 'bob' });
+    expect((await confirmRecovery('proof')).ok).toBe(true);
+    expect(cachedHandle()).toBe('bob');
   });
 });
 

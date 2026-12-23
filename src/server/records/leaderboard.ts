@@ -52,6 +52,7 @@ interface BestRow extends Record<string, SqlStorageValue> {
   pub_state: string | null;
   pending: string | null;
   last_ticket: string | null;
+  reporters: string | null;
 }
 
 interface TicketUse {
@@ -65,8 +66,10 @@ interface Best {
   public: (StoredMark & { state: PublicState }) | null;
   pending: StoredMark | null;
   lastTicket: TicketUse | null;
+  reporters: string[];
 }
 
+export const REPORTS_TO_HIDE = 3;
 const TOP_LIMIT = 10;
 const VISIBLE: readonly PublicState[] = ['ok', 'approved'];
 const NONCE_TTL_MS = 30 * 60 * 1000;
@@ -89,7 +92,8 @@ export class Leaderboard extends DurableObject {
         pub_at INTEGER,
         pub_state TEXT,
         pending TEXT,
-        last_ticket TEXT
+        last_ticket TEXT,
+        reporters TEXT
       ) WITHOUT ROWID
     `);
     this.db = new CountingSql(ctx.storage.sql);
@@ -151,10 +155,16 @@ export class Leaderboard extends DurableObject {
     };
   }
 
-  report(handle: string): Written<boolean> {
-    const written = this.db.run("UPDATE bests SET pub_state = 'reported' WHERE handle = ? AND pub_state = 'ok'", handle);
-    if (written > 0) this.top = null;
-    return { value: written > 0, written };
+  /** Counts one report per account; `value` tells whether the record is hidden, not whether this report counted. */
+  report(handle: string, reporter: string): Written<boolean> {
+    const before = this.load(handle);
+    const next = structuredClone(before);
+    if (next.public?.state === 'ok' && reporter !== handle && !next.reporters.includes(reporter)) {
+      next.reporters.push(reporter);
+      if (next.reporters.length >= REPORTS_TO_HIDE) next.public.state = 'reported';
+    }
+    const { written } = this.save(before, next);
+    return { value: next.public?.state === 'reported', written };
   }
 
   reviews(): ReviewItem[] {
@@ -174,6 +184,7 @@ export class Leaderboard extends DurableObject {
       if (approve && isBetter(next.pending, next.public)) next.public = { ...next.pending, state: 'approved' };
       next.pending = null;
     }
+    if (JSON.stringify(before.public) !== JSON.stringify(next.public)) next.reporters = [];
     return this.save(before, next);
   }
 
@@ -187,18 +198,18 @@ export class Leaderboard extends DurableObject {
 
   private load(handle: string): Best {
     const row = this.db.one<BestRow>('SELECT * FROM bests WHERE handle = ?', handle);
-    return row ? toBest(row) : { handle, personal: null, public: null, pending: null, lastTicket: null };
+    return row ? toBest(row) : { handle, personal: null, public: null, pending: null, lastTicket: null, reporters: [] };
   }
 
   private save(before: Best, next: Best): Written<boolean> {
     if (JSON.stringify(before) === JSON.stringify(next)) return { value: false, written: 0 };
     const pub = next.public;
     const written = this.db.run(
-      `INSERT INTO bests (handle, personal, pub_won, pub_score, pub_time, pub_attempt, pub_at, pub_state, pending, last_ticket)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO bests (handle, personal, pub_won, pub_score, pub_time, pub_attempt, pub_at, pub_state, pending, last_ticket, reporters)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT (handle) DO UPDATE SET personal = excluded.personal, pub_won = excluded.pub_won, pub_score = excluded.pub_score,
          pub_time = excluded.pub_time, pub_attempt = excluded.pub_attempt, pub_at = excluded.pub_at, pub_state = excluded.pub_state,
-         pending = excluded.pending, last_ticket = excluded.last_ticket`,
+         pending = excluded.pending, last_ticket = excluded.last_ticket, reporters = excluded.reporters`,
       next.handle,
       next.personal ? JSON.stringify(next.personal) : null,
       pub ? Number(pub.won) : null,
@@ -209,6 +220,7 @@ export class Leaderboard extends DurableObject {
       pub?.state ?? null,
       next.pending ? JSON.stringify(next.pending) : null,
       next.lastTicket ? JSON.stringify(next.lastTicket) : null,
+      next.reporters.length > 0 ? JSON.stringify(next.reporters) : null,
     );
     if (JSON.stringify(before.public) !== JSON.stringify(next.public)) this.top = null;
     return { value: true, written };
@@ -233,6 +245,7 @@ function toBest(row: BestRow): Best {
     public: pub,
     pending: row.pending ? (JSON.parse(row.pending) as StoredMark) : null,
     lastTicket: row.last_ticket ? (JSON.parse(row.last_ticket) as TicketUse) : null,
+    reporters: row.reporters ? (JSON.parse(row.reporters) as string[]) : [],
   };
 }
 
