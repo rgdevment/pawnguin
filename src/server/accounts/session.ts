@@ -19,12 +19,18 @@ export async function sessionKey(codeHash: string): Promise<string> {
 
 export type SessionCheck = (handle: string, key: string) => Promise<boolean>;
 
-export async function sessionHandle(request: Request, secret: string | undefined, isOpen: SessionCheck): Promise<string | null> {
+/** What a signed, unexpired cookie says; only the account's current code tells whether that session is still open. */
+export async function readSession(request: Request, secret: string | undefined): Promise<{ handle: string; key: string } | null> {
   if (!secret) return null;
   const fields = await verify(secret, PURPOSE, readCookie(request, SESSION_COOKIE), 3);
   if (!fields || !(Date.now() - Number(fields[1]) <= MAX_AGE_S * 1000)) return null;
   const handle = normalizeHandle(fields[0]);
-  return handle && (await isOpen(handle, fields[2]!)) ? handle : null;
+  return handle ? { handle, key: fields[2]! } : null;
+}
+
+export async function sessionHandle(request: Request, secret: string | undefined, isOpen: SessionCheck): Promise<string | null> {
+  const session = await readSession(request, secret);
+  return session && (await isOpen(session.handle, session.key)) ? session.handle : null;
 }
 
 function attributes(request: Request, maxAge: number): string {

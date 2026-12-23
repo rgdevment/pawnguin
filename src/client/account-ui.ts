@@ -14,6 +14,8 @@ export const ACCOUNT_ERRORS: Record<string, string> = {
   'code-changed': 'El código nuevo que te dimos aquí no quedó activo: el de tu cuenta ya se cambió desde otro lugar. Vale el que guardaste allí.',
 };
 
+export const SESSION_CLOSED = 'La sesión de este dispositivo se cerró porque el código de tu cuenta cambió. Entra con el código nuevo.';
+
 export function noticeBox(...content: (HTMLElement | string)[]): HTMLElement {
   return h('p', { class: 'rounded-xl bg-[#fff4dc] p-3 text-sm', role: 'status' }, content);
 }

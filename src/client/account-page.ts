@@ -1,6 +1,6 @@
 import { BOARD_LABELS } from '../shared/boards';
-import { createAccount, currentHandle, login, logout, rankedConfig } from './account';
-import { ACCOUNT_ERRORS, codeField, noticeBox, recoveryCodeCard } from './account-ui';
+import { cachedHandle, checkSession, createAccount, login, logout, rankedConfig } from './account';
+import { ACCOUNT_ERRORS, SESSION_CLOSED, codeField, noticeBox, recoveryCodeCard } from './account-ui';
 import { renderCodeChange } from './code-change';
 import { h, header } from './dom';
 import { marksToClaim } from './local-marks';
@@ -25,9 +25,11 @@ export function renderAccount(root: HTMLElement, go: (path: string) => void): ()
     widget = null;
   };
 
-  void currentHandle().then((handle) => {
+  void checkSession().then((session) => {
     if (disposed) return;
+    const handle = cachedHandle();
     if (handle) showSignedIn(handle);
+    else if (session.ok && session.body.closed) showForms('login', SESSION_CLOSED);
     else showForms('create');
   });
 

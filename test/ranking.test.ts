@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CODE_CHANGE_TTL_MS, issueCodeChange } from '../src/server/accounts/code-change';
-import { sha256Hex } from '../src/server/accounts/tokens';
+import { sessionKey } from '../src/server/accounts/session';
+import { sha256Hex, sign } from '../src/server/accounts/tokens';
 import { makePersistDir, removeDir, type TestWorker } from './helpers';
 import { ACCOUNT_SECRET, ADMIN, HUMAN_SIGNALS, apiFor, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
 
@@ -53,6 +54,11 @@ async function report(reporter: { cookie: string }, handle: string) {
 }
 
 const signedInAs = async (cookie: string) => ((await (await api.get('/api/accounts/me', { Cookie: cookie })).json()) as { handle: string | null }).handle;
+
+async function me(cookie: string) {
+  const res = await api.get('/api/accounts/me', { Cookie: cookie });
+  return { body: await res.json(), setCookie: res.headers.get('set-cookie') };
+}
 
 describe('accounts', () => {
   it('create returns the recovery code once and sets an HttpOnly SameSite=Lax cookie', async () => {
@@ -271,21 +277,33 @@ describe('changing the code in two steps', () => {
     expect(done.rows).toBe(1);
     expect(await done.res.json()).toEqual({ handle: account.handle });
     expect(done.cookie).not.toBe(account.cookie);
-    expect(await signedInAs(done.cookie)).toBe(account.handle);
-    expect(await signedInAs(other.cookie)).toBeNull();
+    for (let i = 0; i < 2; i++) expect(await me(other.cookie)).toEqual({ body: { handle: null, closed: true }, setCookie: null });
+    expect((await me(done.cookie)).body).toEqual({ handle: account.handle });
     expect(await works(account.handle, account.code)).toBe(401);
-    expect(await works(account.handle, next.recoveryCode)).toBe(200);
+    const back = await api.login(account.handle, next.recoveryCode);
+    expect(back.res.status).toBe(200);
+    expect((await me(back.cookie)).body).toEqual({ handle: account.handle });
   });
 
   it('a lost answer can be confirmed again with the old cookie, without writing', async () => {
     const account = await api.newAccount(uniqueId('r'));
     const next = await offer(account);
     expect((await api.confirmCodeChange(account.cookie, next.proof)).res.status).toBe(200);
-    expect(await signedInAs(account.cookie)).toBeNull();
+    expect((await me(account.cookie)).body).toEqual({ handle: null, closed: true });
     const again = await api.confirmCodeChange(account.cookie, next.proof);
     expect(again.res.status).toBe(200);
     expect(again.rows).toBe(0);
     expect(await signedInAs(again.cookie)).toBe(account.handle);
+  });
+
+  it('an expired cookie is signed out, not closed, even after the code changed', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const next = await offer(account);
+    await api.confirmCodeChange(account.cookie, next.proof);
+    const key = await sessionKey(await sha256Hex(account.code));
+    const signedAt = async (time: number) => `pg_account=${await sign(ACCOUNT_SECRET, 'account-v2', [account.handle, String(time), key])}`;
+    expect((await me(await signedAt(Date.now()))).body).toEqual({ handle: null, closed: true });
+    expect(await me(await signedAt(Date.now() - 401 * 24 * 60 * 60 * 1000))).toEqual({ body: { handle: null }, setCookie: null });
   });
 
   it('a proof is no use without a session of its account', async () => {

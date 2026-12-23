@@ -82,6 +82,11 @@ describe('account answers through a network failure', () => {
     online({ handle: null });
     expect(await checkSession()).toMatchObject({ ok: true, body: { handle: null } });
     expect(cachedHandle()).toBeNull();
+    online({ handle: 'ann' });
+    await checkSession();
+    online({ handle: null, closed: true });
+    expect((await checkSession()).body).toEqual({ handle: null, closed: true });
+    expect(cachedHandle()).toBeNull();
   });
 
   it('asks for the ranked config again after a failure', async () => {
