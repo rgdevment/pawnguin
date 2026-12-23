@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { RECOVERY_TTL_MS, issueRecovery } from '../src/server/accounts/recovery';
+import { CODE_CHANGE_TTL_MS, issueCodeChange } from '../src/server/accounts/code-change';
 import { sha256Hex } from '../src/server/accounts/tokens';
 import { makePersistDir, removeDir, type TestWorker } from './helpers';
-import { ACCOUNT_SECRET, ADMIN, HUMAN_SIGNALS, apiFor, cookieOf, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
+import { ACCOUNT_SECRET, ADMIN, HUMAN_SIGNALS, apiFor, startRankingWorker, uniqueId, type Api } from './ranking-helpers';
 
 let tw: TestWorker;
 let api: Api;
@@ -108,20 +108,56 @@ describe('accounts', () => {
     expect((await fetch(`${tw.origin}/api/accounts`, { method: 'POST', body, headers: { Origin: 'https://evil.example' } })).status).toBe(403);
   });
 
-  it('recover and confirm with the code sets a cookie; a wrong code is 401', async () => {
+  it('signing in answers only the handle and a session, taking the code however it is typed', async () => {
     const { handle, code } = await api.newAccount(uniqueId('r'));
-    const first = await api.recover(handle, code.toLowerCase().replaceAll('-', ' '));
-    expect(first.res.status).toBe(200);
-    expect(first.res.headers.get('set-cookie')).toBeNull();
-    const ok = await api.confirm(first.proof);
+    const ok = await api.login(handle, code.toLowerCase().replaceAll('-', ''));
     expect(ok.res.status).toBe(200);
+    expect(ok.rows).toBe(0);
     expect(await ok.res.json()).toEqual({ handle });
-    expect(await signedInAs(ok.cookie)).toEqual(handle);
-    const wrong = await api.post('/api/accounts/recover', { handle, code: 'AAAA-AAAA-AAAA-AAAA-AAAA' });
-    expect(wrong.status).toBe(401);
-    expect(wrong.headers.get('set-cookie')).toBeNull();
-    expect((await api.post('/api/accounts/recover', { handle: uniqueId('x'), code: first.recoveryCode })).status).toBe(401);
-    expect((await api.post('/api/accounts/recover', { handle, code: 'short' })).status).toBe(401);
+    expect(ok.res.headers.get('set-cookie')).toContain('HttpOnly');
+    expect(await signedInAs(ok.cookie)).toBe(handle);
+    expect((await api.login(handle.toUpperCase(), code.replaceAll('-', ' '))).res.status).toBe(200);
+  });
+
+  it('a wrong handle or code does not sign in', async () => {
+    const { handle, code } = await api.newAccount(uniqueId('r'));
+    const other = await api.newAccount(uniqueId('r'));
+    for (const [who, secret] of [
+      [handle, 'AAAA-AAAA-AAAA-AAAA-AAAA'],
+      [uniqueId('x'), code],
+      [handle, other.code],
+      [handle, 'short'],
+      [handle, ''],
+      ['a!', code],
+    ] as const) {
+      const { res } = await api.login(who, secret);
+      expect(res.status, `${who} ${secret}`).toBe(401);
+      expect(await res.json()).toEqual({ error: 'bad-credentials' });
+      expect(res.headers.get('set-cookie')).toBeNull();
+    }
+  });
+
+  it('two devices stay signed in with the same code, and leaving one keeps the other', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const second = await api.login(account.handle, account.code);
+    expect(await signedInAs(account.cookie)).toBe(account.handle);
+    expect(await signedInAs(second.cookie)).toBe(account.handle);
+    const left = await api.post('/api/accounts/logout', {}, { Cookie: second.cookie });
+    expect(left.headers.get('set-cookie')).toContain('Max-Age=0');
+    expect(await signedInAs(account.cookie)).toBe(account.handle);
+    expect((await api.get('/api/accounts/me/records', { Cookie: account.cookie })).status).toBe(200);
+    expect((await api.login(account.handle, account.code)).res.status).toBe(200);
+  });
+
+  it('the old recovery routes do not exist', async () => {
+    const { handle, code, cookie } = await api.newAccount(uniqueId('r'));
+    const unknown = await api.post('/api/accounts/no-such-route', {}, { Cookie: cookie });
+    expect(unknown.ok).toBe(false);
+    for (const path of ['/api/accounts/recover', '/api/accounts/recover/confirm']) {
+      const res = await api.post(path, { handle, code }, { Cookie: cookie });
+      expect(res.status, path).toBe(unknown.status);
+      expect(res.headers.get('set-cookie'), path).toBeNull();
+    }
   });
 
   it('logout clears the cookie', async () => {
@@ -165,76 +201,145 @@ describe('accounts', () => {
   });
 });
 
-describe('recovery in two steps', () => {
-  const works = async (handle: string, code: string) => (await api.recover(handle, code)).res.status;
+describe('changing the code in two steps', () => {
+  const works = async (handle: string, code: string) => (await api.login(handle, code)).res.status;
+  const offer = (account: { cookie: string; code: string }) => api.startCodeChange(account.cookie, account.code);
+
+  async function expectRefused(res: Response, status: number, error: string) {
+    expect(res.status).toBe(status);
+    expect(await res.json()).toEqual({ error });
+    expect(res.headers.get('set-cookie')).toBeNull();
+  }
+
+  async function expectUntouched(account: { handle: string; cookie: string; code: string }) {
+    expect(await signedInAs(account.cookie)).toBe(account.handle);
+    expect(await works(account.handle, account.code)).toBe(200);
+  }
 
   it('the first step changes nothing: the old code and cookie keep working, the new code does not', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const first = await api.recover(account.handle, account.code);
+    const first = await api.startCodeChange(account.cookie, account.code.toLowerCase().replaceAll('-', ''));
     expect(first.res.status).toBe(200);
     expect(first.res.headers.get('set-cookie')).toBeNull();
     expect(first.rows).toBe(0);
-    expect(await first.res.json()).toEqual({ handle: account.handle, recoveryCode: first.recoveryCode, proof: first.proof });
+    expect(await first.res.json()).toEqual({ recoveryCode: first.recoveryCode, proof: first.proof });
     expect(first.recoveryCode).toMatch(/^([A-Z2-9]{4}-){4}[A-Z2-9]{4}$/);
     expect(first.recoveryCode).not.toBe(account.code);
-    expect(await signedInAs(account.cookie)).toBe(account.handle);
-    expect(await works(account.handle, account.code)).toBe(200);
+    await expectUntouched(account);
     expect(await works(account.handle, first.recoveryCode)).toBe(401);
+  });
+
+  it('asking needs a session and the current code of that account', async () => {
+    const a = await api.newAccount(uniqueId('r'));
+    const b = await api.newAccount(uniqueId('r'));
+    await expectRefused((await api.startCodeChange('', a.code)).res, 401, 'no-account');
+    await expectRefused((await api.startCodeChange('pg_account=alice.1.AAAA', a.code)).res, 401, 'no-account');
+    for (const code of ['AAAA-AAAA-AAAA-AAAA-AAAA', 'short', '', b.code]) {
+      await expectRefused((await api.startCodeChange(a.cookie, code)).res, 401, 'bad-code');
+    }
+    await expectRefused(await api.post('/api/accounts/code', {}, { Cookie: a.cookie }), 401, 'bad-code');
+    await expectRefused(await api.post('/api/accounts/code', { handle: b.handle, code: b.code }, { Cookie: a.cookie }), 401, 'bad-code');
+    await expectUntouched(a);
+    await expectUntouched(b);
+  });
+
+  it('the session decides the account, not a handle in the body', async () => {
+    const a = await api.newAccount(uniqueId('r'));
+    const b = await api.newAccount(uniqueId('r'));
+    const res = await api.post('/api/accounts/code', { handle: b.handle, code: a.code }, { Cookie: a.cookie });
+    const { proof, recoveryCode } = (await res.json()) as { proof: string; recoveryCode: string };
+    expect(await (await api.confirmCodeChange(a.cookie, proof)).res.json()).toEqual({ handle: a.handle });
+    expect(await works(a.handle, recoveryCode)).toBe(200);
+    await expectUntouched(b);
   });
 
   it('a lost first answer can be asked again with the old code', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    await api.recover(account.handle, account.code);
-    const again = await api.recover(account.handle, account.code);
+    await offer(account);
+    const again = await offer(account);
     expect(again.res.status).toBe(200);
-    expect((await api.confirm(again.proof)).res.status).toBe(200);
+    expect((await api.confirmCodeChange(account.cookie, again.proof)).res.status).toBe(200);
     expect(await works(account.handle, again.recoveryCode)).toBe(200);
   });
 
-  it('confirming swaps the codes, and a lost answer can be confirmed again', async () => {
+  it('confirming writes once, keeps this device in and swaps the codes', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const first = await api.recover(account.handle, account.code);
-    expect((await api.confirm(first.proof)).res.status).toBe(200);
-    const again = await api.confirm(first.proof);
+    const other = await api.login(account.handle, account.code);
+    const next = await offer(account);
+    const done = await api.confirmCodeChange(account.cookie, next.proof);
+    expect(done.res.status).toBe(200);
+    expect(done.rows).toBe(1);
+    expect(await done.res.json()).toEqual({ handle: account.handle });
+    expect(done.cookie).not.toBe(account.cookie);
+    expect(await signedInAs(done.cookie)).toBe(account.handle);
+    expect(await signedInAs(other.cookie)).toBeNull();
+    expect(await works(account.handle, account.code)).toBe(401);
+    expect(await works(account.handle, next.recoveryCode)).toBe(200);
+  });
+
+  it('a lost answer can be confirmed again with the old cookie, without writing', async () => {
+    const account = await api.newAccount(uniqueId('r'));
+    const next = await offer(account);
+    expect((await api.confirmCodeChange(account.cookie, next.proof)).res.status).toBe(200);
+    expect(await signedInAs(account.cookie)).toBeNull();
+    const again = await api.confirmCodeChange(account.cookie, next.proof);
     expect(again.res.status).toBe(200);
     expect(again.rows).toBe(0);
     expect(await signedInAs(again.cookie)).toBe(account.handle);
-    expect(await works(account.handle, account.code)).toBe(401);
-    expect(await works(account.handle, first.recoveryCode)).toBe(200);
   });
 
-  it('two recoveries confirmed at once with the same code: one wins', async () => {
+  it('a proof is no use without a session of its account', async () => {
+    const a = await api.newAccount(uniqueId('r'));
+    const b = await api.newAccount(uniqueId('r'));
+    const next = await offer(a);
+    for (const cookie of ['', b.cookie, 'pg_account=alice.1.AAAA']) {
+      await expectRefused((await api.confirmCodeChange(cookie, next.proof)).res, 401, 'no-account');
+    }
+    await expectUntouched(a);
+    await expectUntouched(b);
+    expect(await works(a.handle, next.recoveryCode)).toBe(401);
+  });
+
+  it('two changes confirmed at once from two devices: one wins', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const recoveries = [await api.recover(account.handle, account.code), await api.recover(account.handle, account.code)];
-    const answers = await Promise.all(recoveries.map((r) => api.confirm(r.proof)));
+    const second = await api.login(account.handle, account.code);
+    const cookies = [account.cookie, second.cookie];
+    const changes = [await offer(account), await api.startCodeChange(second.cookie, account.code)];
+    const answers = await Promise.all(changes.map((c, i) => api.confirmCodeChange(cookies[i]!, c.proof)));
     expect(answers.map((a) => a.res.status).sort()).toEqual([200, 409]);
     const winner = answers.findIndex((a) => a.res.status === 200);
     const loser = 1 - winner;
-    expect(await answers[loser]!.res.json()).toEqual({ error: 'code-changed' });
-    expect(answers[loser]!.res.headers.get('set-cookie')).toBeNull();
-    expect(await works(account.handle, recoveries[loser]!.recoveryCode)).toBe(401);
-    expect(await works(account.handle, recoveries[winner]!.recoveryCode)).toBe(200);
+    await expectRefused(answers[loser]!.res, 409, 'code-changed');
+    expect(await signedInAs(cookies[loser]!)).toBeNull();
+    expect(await signedInAs(answers[winner]!.cookie)).toBe(account.handle);
+    expect(await works(account.handle, changes[loser]!.recoveryCode)).toBe(401);
+    expect(await works(account.handle, changes[winner]!.recoveryCode)).toBe(200);
   });
 
   it('an old proof does not undo a later change of code', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const toB = await api.recover(account.handle, account.code);
-    await api.confirm(toB.proof);
-    const toC = await api.recover(account.handle, toB.recoveryCode);
-    expect((await api.confirm(toC.proof)).res.status).toBe(200);
-    const replay = await api.confirm(toB.proof);
-    expect(replay.res.status).toBe(409);
-    expect(replay.res.headers.get('set-cookie')).toBeNull();
+    const toB = await offer(account);
+    const b = await api.confirmCodeChange(account.cookie, toB.proof);
+    const toC = await api.startCodeChange(b.cookie, toB.recoveryCode);
+    const c = await api.confirmCodeChange(b.cookie, toC.proof);
+    expect(c.res.status).toBe(200);
+    for (const cookie of [account.cookie, b.cookie]) {
+      await expectRefused((await api.confirmCodeChange(cookie, toB.proof)).res, 409, 'code-changed');
+    }
+    // The cookie of a code the proof does not name is not a session for it.
+    await expectRefused((await api.confirmCodeChange(c.cookie, toB.proof)).res, 401, 'no-account');
+    expect(await signedInAs(c.cookie)).toBe(account.handle);
     expect(await works(account.handle, toB.recoveryCode)).toBe(401);
     expect(await works(account.handle, toC.recoveryCode)).toBe(200);
   });
 
   it('a recovery code sent by the client is ignored in both steps', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const res = await api.post('/api/accounts/recover', { handle: account.handle, code: account.code, recoveryCode: CHOSEN_CODE });
+    const res = await api.post('/api/accounts/code', { code: account.code, recoveryCode: CHOSEN_CODE }, { Cookie: account.cookie });
     const first = (await res.json()) as { recoveryCode: string; proof: string };
     expect(first.recoveryCode).not.toBe(CHOSEN_CODE);
-    expect((await api.post('/api/accounts/recover/confirm', { proof: first.proof, recoveryCode: CHOSEN_CODE })).status).toBe(200);
+    const done = await api.post('/api/accounts/code/confirm', { proof: first.proof, recoveryCode: CHOSEN_CODE }, { Cookie: account.cookie });
+    expect(done.status).toBe(200);
     expect(await works(account.handle, CHOSEN_CODE)).toBe(401);
     expect(await works(account.handle, first.recoveryCode)).toBe(200);
   });
@@ -242,7 +347,7 @@ describe('recovery in two steps', () => {
   it('a tampered or foreign proof is 400 and changes nothing', async () => {
     const account = await api.newAccount(uniqueId('r'));
     const other = await api.newAccount(uniqueId('r'));
-    const { proof } = await api.recover(account.handle, account.code);
+    const { proof } = await offer(account);
     const [handle, currentHash, nextHash, issuedAt, mac] = proof.split('.') as [string, string, string, string, string];
     const forged = [
       [handle, currentHash, await sha256Hex(CHOSEN_CODE), issuedAt, mac],
@@ -253,29 +358,29 @@ describe('recovery in two steps', () => {
     const session = account.cookie.slice('pg_account='.length);
     const ticket = await api.ticket(account.cookie, 'knight-tour');
     for (const bad of [...forged, session, ticket, 'nope', '']) {
-      const { res } = await api.confirm(bad);
+      const { res } = await api.confirmCodeChange(account.cookie, bad);
       expect(res.status, bad).toBe(400);
       expect(await res.json()).toEqual({ error: 'bad-proof' });
       expect(res.headers.get('set-cookie')).toBeNull();
     }
-    expect(await works(account.handle, account.code)).toBe(200);
+    await expectUntouched(account);
+    await expectUntouched(other);
   });
 
   it('an expired proof is 410 and changes nothing', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const issued = Date.now() - RECOVERY_TTL_MS - 1000;
-    const proof = await issueRecovery(ACCOUNT_SECRET, account.handle, await sha256Hex(account.code), await sha256Hex(CHOSEN_CODE), issued);
-    const { res } = await api.confirm(proof);
-    expect(res.status).toBe(410);
-    expect(await res.json()).toEqual({ error: 'recovery-expired' });
-    expect(res.headers.get('set-cookie')).toBeNull();
-    expect(await works(account.handle, account.code)).toBe(200);
+    const issued = Date.now() - CODE_CHANGE_TTL_MS - 1000;
+    const proof = await issueCodeChange(ACCOUNT_SECRET, account.handle, await sha256Hex(account.code), await sha256Hex(CHOSEN_CODE), issued);
+    await expectRefused((await api.confirmCodeChange(account.cookie, proof)).res, 410, 'code-change-expired');
+    await expectUntouched(account);
+    expect(await works(account.handle, CHOSEN_CODE)).toBe(401);
   });
 
-  it('confirming closes the old cookie on all five account routes and opens the new one', async () => {
+  it('confirming closes every older cookie on all five account routes and opens the new one', async () => {
     const account = await api.newAccount(uniqueId('r'));
-    const first = await api.recover(account.handle, account.code);
-    const fresh = cookieOf((await api.confirm(first.proof)).res);
+    const other = await api.login(account.handle, account.code);
+    const next = await offer(account);
+    const fresh = (await api.confirmCodeChange(account.cookie, next.proof)).cookie;
     const ticket = { game: 'knight-tour', turnstile: 'XXXX.DUMMY.TOKEN.XXXX', signals: HUMAN_SIGNALS };
     const routes: [string, (cookie: string) => Promise<Response>][] = [
       ['all records', (cookie) => api.get('/api/accounts/me/records', { Cookie: cookie })],
@@ -284,11 +389,14 @@ describe('recovery in two steps', () => {
       ['report', (cookie) => api.post(`/api/records/${KNIGHT}/report`, { handle: 'nobody' }, { Cookie: cookie })],
     ];
     expect(await signedInAs(account.cookie)).toBeNull();
+    expect(await signedInAs(other.cookie)).toBeNull();
     expect(await signedInAs(fresh)).toBe(account.handle);
     for (const [name, send] of routes) {
-      const closed = await send(account.cookie);
-      expect(closed.status, name).toBe(401);
-      expect(await closed.json(), name).toEqual({ error: 'no-account' });
+      for (const old of [account.cookie, other.cookie]) {
+        const closed = await send(old);
+        expect(closed.status, name).toBe(401);
+        expect(await closed.json(), name).toEqual({ error: 'no-account' });
+      }
       expect((await send(fresh)).status, name).toBe(200);
     }
   });

@@ -1,6 +1,6 @@
 import { emailSignIn } from './accounts/email';
-import { issueRecovery, readRecovery } from './accounts/recovery';
-import { clearedSessionCookie, sessionCookie, sessionHandle } from './accounts/session';
+import { issueCodeChange, readCodeChange } from './accounts/code-change';
+import { clearedSessionCookie, sessionCookie, sessionHandle, sessionKey } from './accounts/session';
 import { normalizeHandle, normalizeRecoveryCode, recoveryCode, sha256Hex } from './accounts/tokens';
 import type { RankingEnv } from './ranking-env';
 import { RANKED_BOARDS, isBoardKey, isRankedGame, markFrom, type BoardKey } from '../shared/boards';
@@ -28,8 +28,9 @@ const routes: Route[] = [
   { method: 'GET', pattern: /^\/api\/accounts\/me$/, handler: me },
   { method: 'GET', pattern: /^\/api\/accounts\/me\/records$/, handler: allMyRecords, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts$/, handler: createAccount, limited: true },
-  { method: 'POST', pattern: /^\/api\/accounts\/recover$/, handler: recover, limited: true },
-  { method: 'POST', pattern: /^\/api\/accounts\/recover\/confirm$/, handler: confirmRecovery, limited: true },
+  { method: 'POST', pattern: /^\/api\/accounts\/login$/, handler: login, limited: true },
+  { method: 'POST', pattern: /^\/api\/accounts\/code$/, handler: startCodeChange, limited: true },
+  { method: 'POST', pattern: /^\/api\/accounts\/code\/confirm$/, handler: confirmCodeChange, limited: true },
   { method: 'POST', pattern: /^\/api\/accounts\/logout$/, handler: logout },
   { method: 'POST', pattern: /^\/api\/accounts\/email$/, handler: emailNotAvailable },
   { method: 'GET', pattern: /^\/api\/ranked\/config$/, handler: rankedConfig },
@@ -135,30 +136,48 @@ async function claimLocalMarks(env: RankingEnv, handle: string, input: unknown):
   return { boards, written };
 }
 
-// Changes nothing yet: the current code stays valid until the player confirms having saved the next one.
-async function recover(request: Request, env: RankingEnv): Promise<Response> {
+// Writes nothing and leaves the code as it is, so every device that signs in with it stays signed in.
+async function login(request: Request, env: RankingEnv): Promise<Response> {
   if (!env.ACCOUNT_SECRET) return json({ error: 'not-configured' }, 503);
   const body = await readBody(request);
   const handle = normalizeHandle(body?.['handle']);
-  const code = normalizeRecoveryCode(body?.['code']);
-  if (!handle || !code) return json({ error: 'bad-credentials' }, 401);
-  const currentHash = await sha256Hex(code);
-  if (!(await accounts(env).matches(handle, currentHash))) return json({ error: 'bad-credentials' }, 401);
-  const nextCode = recoveryCode();
-  const proof = await issueRecovery(env.ACCOUNT_SECRET, handle, currentHash, await sha256Hex(nextCode));
-  return json({ handle, recoveryCode: nextCode, proof }, 200, {}, 0, env);
+  const codeHash = await hashOfCode(body?.['code']);
+  if (!handle || !codeHash || !(await accounts(env).matches(handle, codeHash))) return json({ error: 'bad-credentials' }, 401);
+  const cookie = await sessionCookie(request, env.ACCOUNT_SECRET, handle, codeHash);
+  return json({ handle }, 200, { 'Set-Cookie': cookie }, 0, env);
 }
 
-async function confirmRecovery(request: Request, env: RankingEnv): Promise<Response> {
+// Changes nothing yet: the current code stays valid until the player confirms having saved the next one.
+async function startCodeChange(request: Request, env: RankingEnv): Promise<Response> {
   if (!env.ACCOUNT_SECRET) return json({ error: 'not-configured' }, 503);
-  const recovery = await readRecovery(env.ACCOUNT_SECRET, (await readBody(request))?.['proof']);
-  if (!recovery) return json({ error: 'bad-proof' }, 400);
-  if (recovery.expired) return json({ error: 'recovery-expired' }, 410);
-  const { handle, currentHash, nextHash } = recovery;
+  const handle = await signedInHandle(request, env);
+  if (!handle) return json({ error: 'no-account' }, 401);
+  const currentHash = await hashOfCode((await readBody(request))?.['code']);
+  if (!currentHash || !(await accounts(env).matches(handle, currentHash))) return json({ error: 'bad-code' }, 401);
+  const nextCode = recoveryCode();
+  const proof = await issueCodeChange(env.ACCOUNT_SECRET, handle, currentHash, await sha256Hex(nextCode));
+  return json({ recoveryCode: nextCode, proof }, 200, {}, 0, env);
+}
+
+async function confirmCodeChange(request: Request, env: RankingEnv): Promise<Response> {
+  if (!env.ACCOUNT_SECRET) return json({ error: 'not-configured' }, 503);
+  const change = await readCodeChange(env.ACCOUNT_SECRET, (await readBody(request))?.['proof']);
+  if (!change) return json({ error: 'bad-proof' }, 400);
+  const { handle, currentHash, nextHash } = change;
+  // After a lost answer the device still holds the cookie of the replaced code, so the proof decides instead of the stored code.
+  const sessionKeys = await Promise.all([currentHash, nextHash].map(sessionKey));
+  const signedIn = await sessionHandle(request, env.ACCOUNT_SECRET, async (owner, key) => owner === handle && sessionKeys.includes(key));
+  if (!signedIn) return json({ error: 'no-account' }, 401);
+  if (change.expired) return json({ error: 'code-change-expired' }, 410);
   const changed = await accounts(env).changeCode(handle, currentHash, nextHash);
   if (!changed.value) return json({ error: 'code-changed' }, 409);
   const cookie = await sessionCookie(request, env.ACCOUNT_SECRET, handle, nextHash);
   return json({ handle }, 200, { 'Set-Cookie': cookie }, changed.written, env);
+}
+
+async function hashOfCode(input: unknown): Promise<string | null> {
+  const code = normalizeRecoveryCode(input);
+  return code && sha256Hex(code);
 }
 
 async function logout(request: Request): Promise<Response> {

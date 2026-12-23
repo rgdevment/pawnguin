@@ -39,9 +39,15 @@ export function rankedConfig(): Promise<RankedConfig | null> {
 
 let knownHandle: string | null = null;
 
-export async function currentHandle(): Promise<string | null> {
+/** What the server says now; a failed call is not taken for a closed session. */
+export async function checkSession() {
   const res = await api<{ handle: string | null }>('/api/accounts/me');
   if (res.ok) knownHandle = res.body.handle;
+  return res;
+}
+
+export async function currentHandle(): Promise<string | null> {
+  await checkSession();
   return knownHandle;
 }
 
@@ -59,13 +65,19 @@ export async function createAccount(handle: string, turnstile: string, claimLoca
   return res;
 }
 
-/** Only offers a new code: nothing changes, and nobody signs in, until `confirmRecovery`. */
-export function startRecovery(handle: string, code: string) {
-  return api<{ handle: string; recoveryCode: string; proof: string }>('/api/accounts/recover', { method: 'POST', body: { handle, code } });
+export async function login(handle: string, code: string) {
+  const res = await api<{ handle: string }>('/api/accounts/login', { method: 'POST', body: { handle, code } });
+  if (res.ok) knownHandle = res.body.handle;
+  return res;
 }
 
-export async function confirmRecovery(proof: string) {
-  const res = await api<{ handle: string }>('/api/accounts/recover/confirm', { method: 'POST', body: { proof } });
+/** Only offers a new code: nothing changes, and no session closes, until `confirmCodeChange`. */
+export function startCodeChange(code: string) {
+  return api<{ recoveryCode: string; proof: string }>('/api/accounts/code', { method: 'POST', body: { code } });
+}
+
+export async function confirmCodeChange(proof: string) {
+  const res = await api<{ handle: string }>('/api/accounts/code/confirm', { method: 'POST', body: { proof } });
   if (res.ok) knownHandle = res.body.handle;
   return res;
 }

@@ -41,14 +41,20 @@ describe('guesses are limited per IP', () => {
     expect(statuses).toContain(429);
   });
 
-  it('recovery code guesses', async () => {
-    const statuses = await burst(() => api.post('/api/accounts/recover', { handle: 'someone', code: 'AAAA-AAAA-AAAA-AAAA-AAAA' }));
+  it('sign-in guesses', async () => {
+    const statuses = await burst(() => api.post('/api/accounts/login', { handle: 'someone', code: 'AAAA-AAAA-AAAA-AAAA-AAAA' }));
     expect(statuses[0]).toBe(401);
     expect(statuses).toContain(429);
   });
 
-  it('recovery confirmations', async () => {
-    const statuses = await burst(() => api.post('/api/accounts/recover/confirm', { proof: 'nope' }));
+  it('current code guesses when changing it', async () => {
+    const statuses = await burst(() => api.post('/api/accounts/code', { code: 'AAAA-AAAA-AAAA-AAAA-AAAA' }));
+    expect(statuses[0]).toBe(401);
+    expect(statuses).toContain(429);
+  });
+
+  it('code change confirmations', async () => {
+    const statuses = await burst(() => api.post('/api/accounts/code/confirm', { proof: 'nope' }));
     expect(statuses[0]).toBe(400);
     expect(statuses).toContain(429);
   });
